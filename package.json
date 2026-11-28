@@ -1,0 +1,29 @@
+{
+  "name": "myludo-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,client -c cyan,green \"npm --workspace=@ludo/server run dev\" \"npm --workspace=@ludo/client run dev\"",
+    "dev:server": "npm --workspace=@ludo/server run dev",
+    "dev:client": "npm --workspace=@ludo/client run dev",
+    "test": "npm --workspace=@ludo/shared run test && npm --workspace=@ludo/server run test",
+    "test:shared": "npm --workspace=@ludo/shared run test",
+    "test:server": "npm --workspace=@ludo/server run test",
+    "typecheck": "npm --workspace=@ludo/shared run typecheck && npm --workspace=@ludo/server run typecheck && npm --workspace=@ludo/client run typecheck",
+    "build": "npm --workspace=@ludo/client run build",
+    "build:server": "npm --workspace=@ludo/server run build"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3",
+    "vitest": "^4.1.12"
+  }
+}

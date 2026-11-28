@@ -1,0 +1,16 @@
+node_modules/
+dist/
+server/dist/
+shared/dist/
+build/
+.vercel/
+.env
+.env.*
+!.env.example
+*.log
+server/data/
+ludo-store.json
+coverage/
+.DS_Store
+playwright-report/
+test-results/
