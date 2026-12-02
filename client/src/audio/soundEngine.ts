@@ -22,6 +22,7 @@ class SoundEngine {
   private musicTimer: ReturnType<typeof setInterval> | null = null;
   private musicStep = 0;
   private unlockListenersBound = false;
+  private hasUserGesture = false;
   private lastPlayedAt = new Map<SoundEffectName, number>();
 
   private canFire(name: SoundEffectName, cooldownMs = 90): boolean {
@@ -36,15 +37,24 @@ class SoundEngine {
     this.bindAutoUnlock();
   }
 
+  private isGestureUnlocked(): boolean {
+    if (this.hasUserGesture) return true;
+    return typeof navigator !== 'undefined' && Boolean(navigator.userActivation?.hasBeenActive);
+  }
+
   private bindAutoUnlock(): void {
     if (this.unlockListenersBound || typeof window === 'undefined') return;
     this.unlockListenersBound = true;
 
     const handleFirstGesture = () => {
-      void this.unlock();
-      window.removeEventListener('pointerdown', handleFirstGesture, true);
-      window.removeEventListener('keydown', handleFirstGesture, true);
-      window.removeEventListener('touchstart', handleFirstGesture, true);
+      this.hasUserGesture = true;
+      void this.unlock().then(() => {
+        if (this.ctx?.state === 'running') {
+          window.removeEventListener('pointerdown', handleFirstGesture, true);
+          window.removeEventListener('keydown', handleFirstGesture, true);
+          window.removeEventListener('touchstart', handleFirstGesture, true);
+        }
+      });
     };
 
     window.addEventListener('pointerdown', handleFirstGesture, { capture: true, passive: true });
@@ -53,7 +63,7 @@ class SoundEngine {
   }
 
   private ensureContext(): AudioContext | null {
-    if (typeof window === 'undefined') return null;
+    if (typeof window === 'undefined' || !this.isGestureUnlocked()) return null;
     if (!this.ctx) {
       const Ctor =
         window.AudioContext ||
@@ -80,6 +90,7 @@ class SoundEngine {
   }
 
   async unlock(): Promise<void> {
+    if (!this.isGestureUnlocked()) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     if (ctx.state === 'suspended') {
@@ -100,7 +111,7 @@ class SoundEngine {
 
   setSoundEnabled(enabled: boolean): void {
     this.soundEnabled = enabled;
-    if (enabled) {
+    if (enabled && this.isGestureUnlocked()) {
       void this.unlock();
     }
   }
@@ -111,12 +122,12 @@ class SoundEngine {
 
   setMusicEnabled(enabled: boolean): void {
     this.musicEnabled = enabled;
-    const ctx = this.ensureContext();
+    const ctx = enabled ? this.ensureContext() : this.ctx;
     if (ctx && this.musicGain) {
       this.musicGain.gain.setTargetAtTime(enabled ? 0.14 : 0, ctx.currentTime, 0.08);
     }
     if (enabled) {
-      this.startMusicLoop();
+      if (ctx) this.startMusicLoop();
     } else {
       this.stopMusicLoop();
     }

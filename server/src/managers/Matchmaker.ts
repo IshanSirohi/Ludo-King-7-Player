@@ -15,6 +15,7 @@ import type { DataStore } from '../db/store';
 import {
   BOT_AVATARS,
   BOT_NAMES,
+  VALID_ENTRY_FEES,
   VALID_MODES,
   sanitizeIdentity,
 } from '../utils/shared';
@@ -115,8 +116,8 @@ export class Matchmaker {
       this.io.to(socketId).emit('queue:error', { message: 'Team-Up requires 4 or 6 players' });
       return { ok: false, error: 'Team-Up requires 4 or 6 players' };
     }
-    if (!Number.isFinite(entryFee) || entryFee < 0 || !Number.isInteger(entryFee)) {
-      this.io.to(socketId).emit('queue:error', { message: 'Invalid entry fee' });
+    if (!Number.isFinite(entryFee) || !VALID_ENTRY_FEES.has(entryFee)) {
+      this.io.to(socketId).emit('queue:error', { message: 'Invalid entry fee tier' });
       return { ok: false, error: 'Invalid entry fee' };
     }
 
@@ -268,6 +269,12 @@ export class Matchmaker {
     entryFee: number,
     fillBots = false,
   ): Promise<string | null> {
+    if (this.registry.size && this.registry.size() >= 2000) {
+      for (const h of humans) {
+        this.io.to(h.socketId).emit('queue:error', { message: 'Server is at match capacity, please retry shortly' });
+      }
+      return null;
+    }
     const effectiveEntryFee = fillBots ? 0 : entryFee;
     const roomCode = this.rooms.generateUniqueCode();
     const config: RoomConfig = {

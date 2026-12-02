@@ -305,4 +305,26 @@ describe('RoomManager & Matchmaker', () => {
     expect(registry.getSession(code)).toBeUndefined();
     expect(rooms.getRoomState(code)).toBeNull();
   });
+
+  it('prevents kicked players from rejoining the room and rejects non-tier entry fees', async () => {
+    const created = rooms.createRoom('host-s', { id: 'host', name: 'Host', avatar: 'crown' }, { playerCount: 4 });
+    if (!created.ok) throw new Error('expected ok');
+    const code = created.room.code;
+
+    rooms.joinRoom('troll-s', code, { id: 'troll', name: 'Troll', avatar: 'lion' });
+    const kicked = rooms.kickPlayer('host-s', code, 'troll');
+    expect(kicked.ok).toBe(true);
+
+    const rejoin = rooms.joinRoom('troll-s2', code, { id: 'troll', name: 'Troll', avatar: 'lion' });
+    expect(rejoin.ok).toBe(false);
+
+    mock.ensureSocket('bad-fee-s');
+    const badFee = await matchmaker.joinQueue('bad-fee-s', {
+      player: { id: 'badfee', name: 'BadFee', avatar: 'crown' },
+      mode: 'classic',
+      playerCount: 2,
+      entryFee: 123,
+    });
+    expect(badFee.ok).toBe(false);
+  });
 });

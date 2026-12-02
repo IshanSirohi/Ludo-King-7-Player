@@ -60,7 +60,11 @@ export function createApiRouter(deps: {
 }): Router {
   const router = Router();
   const secret = resolveJwtSecret(deps.jwtSecret);
+  const globalApiLimiter = new SlidingWindowLimiter(180, 60_000);
   const authLimiter = new SlidingWindowLimiter(20, 60_000);
+  const guestCreateLimiter = new SlidingWindowLimiter(25, 15 * 60_000);
+  const loginAccountLimiter = new SlidingWindowLimiter(10, 10 * 60_000);
+  const profileLimiter = new SlidingWindowLimiter(25, 60_000);
   const rewardsLimiter = new SlidingWindowLimiter(15, 60_000);
   const socialLimiter = new SlidingWindowLimiter(20, 60_000);
   const searchLimiter = new SlidingWindowLimiter(45, 60_000);
@@ -76,10 +80,22 @@ export function createApiRouter(deps: {
     next();
   };
 
+  const limitGlobalByIp = createRateLimitMiddleware(
+    globalApiLimiter,
+    (req) => req.ip || req.socket.remoteAddress || 'unknown',
+    'Too many requests, please slow down a moment',
+  );
+
   const limitAuthByIp = createRateLimitMiddleware(
     authLimiter,
     (req) => req.ip || req.socket.remoteAddress || 'unknown',
     'Too many authentication requests, please try again shortly',
+  );
+
+  const limitProfileByUser = createRateLimitMiddleware(
+    profileLimiter,
+    (req) => req.userId || req.ip || 'unknown',
+    'Too many profile updates, please wait a moment',
   );
 
   const limitRewardsByUser = createRateLimitMiddleware(
@@ -110,6 +126,7 @@ export function createApiRouter(deps: {
     });
   });
 
+  router.use(limitGlobalByIp);
   router.use('/auth', limitAuthByIp);
 
   router.post(
@@ -123,6 +140,16 @@ export function createApiRouter(deps: {
         requestedId && requestedId.startsWith('guest-') && authSub === requestedId
           ? requestedId
           : undefined;
+
+      if (!verifiedGuestId) {
+        const ip = req.ip || req.socket.remoteAddress || 'unknown';
+        const quota = guestCreateLimiter.consume(ip);
+        if (!quota.allowed) {
+          res.setHeader('Retry-After', String(Math.max(1, Math.ceil(quota.retryAfterMs / 1000))));
+          res.status(429).json({ ok: false, error: 'Too many guest accounts created recently, please wait' });
+          return;
+        }
+      }
 
       const user = await deps.store.createGuestUser({
         id: verifiedGuestId,
@@ -163,6 +190,15 @@ export function createApiRouter(deps: {
       if (typeof body.email !== 'string' || typeof body.password !== 'string') {
         throw new StoreError('email and password are required', 400);
       }
+      const normalizedEmail = body.email.trim().toLowerCase();
+      if (normalizedEmail) {
+        const acctQuota = loginAccountLimiter.consume(normalizedEmail);
+        if (!acctQuota.allowed) {
+          res.setHeader('Retry-After', String(Math.max(1, Math.ceil(acctQuota.retryAfterMs / 1000))));
+          res.status(429).json({ ok: false, error: 'Too many login attempts for this account, try again later' });
+          return;
+        }
+      }
       const user = await deps.store.loginUser({
         email: body.email,
         password: body.password,
@@ -195,8 +231,8 @@ export function createApiRouter(deps: {
     res.json({ ok: true, user });
   });
 
-  router.patch('/profile/:id', requireAuth, updateProfileHandler);
-  router.put('/profile/:id', requireAuth, updateProfileHandler);
+  router.patch('/profile/:id', requireAuth, limitProfileByUser, updateProfileHandler);
+  router.put('/profile/:id', requireAuth, limitProfileByUser, updateProfileHandler);
 
   router.post(
     '/rewards/daily',

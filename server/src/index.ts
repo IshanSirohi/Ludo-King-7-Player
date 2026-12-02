@@ -46,6 +46,10 @@ class InMemoryGameRegistry implements GameRegistry {
     }
   }
 
+  size(): number {
+    return this.sessions.size;
+  }
+
   findSessionForSocket(socketId: string): GameSession | undefined {
     for (const session of this.sessions.values()) {
       if (session.isMember(socketId)) return session;
@@ -86,7 +90,7 @@ function createCorsOriginValidator(corsOriginOption?: string) {
 
   const isAllowed = (origin: string | undefined): boolean => {
     if (!origin) return true;
-    if (allowlist.has('*') || allowlist.has(origin)) return true;
+    if ((!isProd && allowlist.has('*')) || allowlist.has(origin)) return true;
     if (!isProd) {
       try {
         const parsed = new URL(origin);
@@ -144,10 +148,15 @@ export async function createLudoServer(options?: {
   app.use(express.json({ limit: '256kb' }));
 
   const httpServer = http.createServer(app);
+  httpServer.requestTimeout = 15_000;
+  httpServer.headersTimeout = 10_000;
+  httpServer.keepAliveTimeout = 65_000;
+
   const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(
     httpServer,
     {
       cors: corsOptions,
+      maxHttpBufferSize: 64 * 1024,
       perMessageDeflate: { threshold: 512 },
       pingInterval: 20_000,
       pingTimeout: 25_000,
@@ -161,11 +170,36 @@ export async function createLudoServer(options?: {
     isRoomMember: (roomCode, socketId, playerId) => rooms.isRoomMember(roomCode, socketId, playerId),
   });
 
+  const MAX_SOCKETS_PER_IP = 25;
+  const resolveSocketIp = (
+    socket: Pick<Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>, 'handshake'>,
+  ): string => {
+    const rawAddr = socket.handshake.address || 'unknown';
+    const clean = rawAddr.replace(/^::ffff:/i, '');
+    const isProxy =
+      clean === '127.0.0.1' ||
+      clean === '::1' ||
+      clean.startsWith('10.') ||
+      clean.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(clean) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(clean);
+    if (isProxy) {
+      const xff = socket.handshake.headers?.['x-forwarded-for'];
+      const header = Array.isArray(xff) ? xff[xff.length - 1] : xff;
+      if (typeof header === 'string' && header.trim()) {
+        const parts = header.split(',').map((s) => s.trim()).filter(Boolean);
+        if (parts.length > 0) return parts[parts.length - 1];
+      }
+    }
+    return rawAddr;
+  };
   const chatLimiter = new SlidingWindowLimiter(8, 5_000);
   const voiceLimiter = new SlidingWindowLimiter(60, 5_000);
   const roomLimiter = new SlidingWindowLimiter(10, 60_000);
   const roomIpLimiter = new SlidingWindowLimiter(15, 60_000);
+  const reconnectLimiter = new SlidingWindowLimiter(10, 60_000);
   const userSockets = new Map<string, Set<string>>();
+  const ipSockets = new Map<string, Set<string>>();
 
   app.use(
     '/api',
@@ -177,6 +211,11 @@ export async function createLudoServer(options?: {
   );
 
   io.use((socket, next) => {
+    const ipKey = resolveSocketIp(socket);
+    if ((ipSockets.get(ipKey)?.size ?? 0) >= MAX_SOCKETS_PER_IP) {
+      next(new Error('Too many concurrent connections'));
+      return;
+    }
     const authToken = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token.trim() : '';
     const headerToken = extractBearerToken(socket.handshake.headers?.authorization);
     const token = authToken || headerToken || '';
@@ -212,6 +251,11 @@ export async function createLudoServer(options?: {
   };
 
   io.on('connection', (socket) => {
+    const ipKey = resolveSocketIp(socket);
+    const ipSet = ipSockets.get(ipKey) ?? new Set<string>();
+    ipSet.add(socket.id);
+    ipSockets.set(ipKey, ipSet);
+
     const activeSet = userSockets.get(socket.data.userId) ?? new Set<string>();
     activeSet.add(socket.id);
     userSockets.set(socket.data.userId, activeSet);
@@ -242,7 +286,6 @@ export async function createLudoServer(options?: {
 
     socket.on('room:create', (payload, ack) => {
       try {
-        const ipKey = socket.handshake.address || 'unknown';
         if (
           !roomLimiter.consume(socket.data.userId || socket.id).allowed ||
           !roomIpLimiter.consume(ipKey).allowed
@@ -451,6 +494,13 @@ export async function createLudoServer(options?: {
     });
 
     socket.on('queue:demo-fill-bots', () => {
+      if (
+        !roomLimiter.consume(socket.data.userId || socket.id).allowed ||
+        !roomIpLimiter.consume(ipKey).allowed
+      ) {
+        socket.emit('queue:error', { message: 'Too many matches created recently, please wait a moment' });
+        return;
+      }
       void matchmaker.quickDemoFillBots(socket.id).catch(() => {});
     });
 
@@ -487,6 +537,10 @@ export async function createLudoServer(options?: {
     });
 
     socket.on('game:reconnect', (payload, ack) => {
+      if (!reconnectLimiter.consume(socket.data.userId || socket.id).allowed) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Too many reconnect attempts, please wait a moment' });
+        return;
+      }
       const safe = asRecord(payload);
       const code = normalizeRoomCode(safe.roomCode);
       const sessionToken = typeof safe.sessionToken === 'string' ? safe.sessionToken : '';
@@ -582,6 +636,11 @@ export async function createLudoServer(options?: {
     });
 
     socket.on('disconnect', () => {
+      const ipSetForDisconnect = ipSockets.get(ipKey);
+      if (ipSetForDisconnect) {
+        ipSetForDisconnect.delete(socket.id);
+        if (ipSetForDisconnect.size === 0) ipSockets.delete(ipKey);
+      }
       const set = userSockets.get(socket.data.userId);
       if (set) {
         set.delete(socket.id);
@@ -623,6 +682,9 @@ export async function createLudoServer(options?: {
       voiceLimiter.clear();
       roomLimiter.clear();
       roomIpLimiter.clear();
+      reconnectLimiter.clear();
+      ipSockets.clear();
+      userSockets.clear();
       await new Promise<void>((resolve) => io.close(() => resolve()));
       if (httpServer.listening) {
         await new Promise<void>((resolve) => httpServer.close(() => resolve()));

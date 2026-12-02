@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import mongoose, { Schema, type Model } from 'mongoose';
+import { stripControlChars } from '../utils/shared';
 
 const scryptAsync = promisify(crypto.scrypt) as (
   password: string,
@@ -30,6 +31,7 @@ export const VALID_DICE_SKINS: readonly DiceSkin[] = ['classic', 'gold', 'emeral
 
 export const DAILY_BONUS_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 export const SPIN_WHEEL_COOLDOWN_MS = 12 * 60 * 60 * 1000;
+export const MAX_FRIENDS = 200;
 
 export const SPIN_WHEEL_SEGMENTS: ReadonlyArray<{
   rewardType: 'coins' | 'gems';
@@ -203,7 +205,7 @@ export interface DataStore {
 }
 
 function validateUsername(raw: string): string {
-  const cleaned = raw.trim().replace(/\s+/g, ' ');
+  const cleaned = stripControlChars(raw).trim().replace(/\s+/g, ' ');
   if (cleaned.length < 2 || cleaned.length > 24) {
     throw new StoreError('Username must be 2 to 24 characters', 400);
   }
@@ -211,7 +213,7 @@ function validateUsername(raw: string): string {
 }
 
 function validateEmail(raw: string): string {
-  const email = raw.trim().toLowerCase();
+  const email = stripControlChars(raw).trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 120) {
     throw new StoreError('Invalid email address', 400);
   }
@@ -219,7 +221,7 @@ function validateEmail(raw: string): string {
 }
 
 function validateAvatar(raw: string): string {
-  const av = raw.trim();
+  const av = stripControlChars(raw).trim();
   if (av.length === 0 || av.length > 32) {
     throw new StoreError('Invalid avatar value', 400);
   }
@@ -227,7 +229,7 @@ function validateAvatar(raw: string): string {
 }
 
 function validateCountry(raw: string): string {
-  const c = raw.trim().toUpperCase();
+  const c = stripControlChars(raw).trim().toUpperCase();
   if (c.length < 2 || c.length > 8) {
     throw new StoreError('Invalid country code', 400);
   }
@@ -398,7 +400,7 @@ class MemoryJsonStore implements DataStore {
     this.writeInFlight = this.writeInFlight
       .then(async () => {
         await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
-        await fs.promises.writeFile(targetPath, payload, 'utf8');
+        await fs.promises.writeFile(targetPath, payload, { encoding: 'utf8', mode: 0o600 });
       })
       .catch(() => {
         // Non-fatal persistence failure
@@ -546,6 +548,9 @@ class MemoryJsonStore implements DataStore {
     if (target.id === user.id) throw new StoreError('Cannot add yourself as a friend', 400);
 
     if (!user.friends.includes(target.id)) {
+      if (user.friends.length >= MAX_FRIENDS) {
+        throw new StoreError(`Friend limit (${MAX_FRIENDS}) reached`, 400);
+      }
       user.friends.push(target.id);
       this.persist();
     }
@@ -764,18 +769,25 @@ class MongoStore implements DataStore {
     if (existing) {
       throw new StoreError('An account with this email already exists', 409);
     }
-    const doc = await this.UserModel.create(
-      makeDefaultUser({
-        id: `user-${crypto.randomUUID().slice(0, 12)}`,
-        username,
-        avatar: input.avatar,
-        country: input.country,
-        isGuest: false,
-        email,
-        passwordHash: await hashPassword(input.password),
-      }),
-    );
-    return sanitizeUser(doc.toObject(), true);
+    try {
+      const doc = await this.UserModel.create(
+        makeDefaultUser({
+          id: `user-${crypto.randomUUID().slice(0, 12)}`,
+          username,
+          avatar: input.avatar,
+          country: input.country,
+          isGuest: false,
+          email,
+          passwordHash: await hashPassword(input.password),
+        }),
+      );
+      return sanitizeUser(doc.toObject(), true);
+    } catch (err) {
+      if (err && typeof err === 'object' && (err as { code?: unknown }).code === 11000) {
+        throw new StoreError('An account with this email already exists', 409);
+      }
+      throw err;
+    }
   }
 
   async loginUser(input: { email: string; password: string }): Promise<UserProfile> {
@@ -891,11 +903,18 @@ class MongoStore implements DataStore {
     if (target.id === userId) throw new StoreError('Cannot add yourself as a friend', 400);
 
     const updated = await this.UserModel.findOneAndUpdate(
-      { id: userId },
+      {
+        id: userId,
+        $or: [{ friends: target.id }, { [`friends.${MAX_FRIENDS - 1}`]: { $exists: false } }],
+      },
       { $addToSet: { friends: target.id } },
       { new: true },
     ).lean<StoredUser>();
-    if (!updated) throw new StoreError('User not found', 404);
+    if (!updated) {
+      const existingUser = await this.UserModel.findOne({ id: userId }).lean<StoredUser>();
+      if (!existingUser) throw new StoreError('User not found', 404);
+      throw new StoreError(`Friend limit (${MAX_FRIENDS}) reached`, 400);
+    }
 
     return { user: sanitizeUser(updated), friend: toLeaderboardEntry(target) };
   }

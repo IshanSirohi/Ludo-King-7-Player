@@ -11,8 +11,15 @@ export const AUTH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const VALID_MODES = new Set<GameMode>(['classic', 'quick', 'rush', 'teamup']);
 export const VALID_THEMES = new Set<BoardTheme>(['classic-royal', 'night-disco', 'nature-jungle', 'egypt-gold']);
+export const VALID_ENTRY_FEES = new Set<number>([0, 100, 500, 2000, 10000]);
 export const BOT_NAMES = ['Sir Arthur', 'Baroness', 'Duke Leo', 'Duchess', 'Lord Max', 'Lady Maya', 'Knight Ray'];
 export const BOT_AVATARS = ['crown', 'lion', 'gem', 'tiger', 'shield', 'star'];
+
+export function stripControlChars(value: string): string {
+  // Remove ASCII control characters to prevent log forging and invisible spoofing
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/[\u0000-\u001F\u007F]/g, '');
+}
 
 export function resolveJwtSecret(explicit?: string): string {
   const configured = (explicit ?? process.env.JWT_SECRET ?? '').trim();
@@ -41,6 +48,7 @@ export function signAuthToken(userId: string, secret: string, ttlMs = AUTH_TOKEN
 }
 
 export function verifyAuthToken(token: string, secret: string): string | null {
+  if (token.length > 1024) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
@@ -68,13 +76,11 @@ export function sanitizeIdentity(
   player: Partial<PlayerIdentityPayload> | null | undefined,
 ): PlayerIdentityPayload | null {
   if (!player || typeof player.id !== 'string' || typeof player.name !== 'string') return null;
-  const id = player.id.trim().slice(0, 64);
-  const name = player.name.trim().slice(0, 24);
-  const avatar =
-    typeof player.avatar === 'string' && player.avatar.trim()
-      ? player.avatar.trim().slice(0, 32)
-      : 'crown';
-  const country = typeof player.country === 'string' ? player.country.trim().slice(0, 8) : undefined;
+  const id = stripControlChars(player.id).trim().slice(0, 64);
+  const name = stripControlChars(player.name).trim().slice(0, 24);
+  const cleanAvatar = typeof player.avatar === 'string' ? stripControlChars(player.avatar).trim() : '';
+  const avatar = cleanAvatar ? cleanAvatar.slice(0, 32) : 'crown';
+  const country = typeof player.country === 'string' ? stripControlChars(player.country).trim().slice(0, 8) : undefined;
   if (!id || !name) return null;
   return { id, name, avatar, country };
 }
@@ -88,7 +94,7 @@ export function buildChatMessage(params: {
   rawText: string;
 }): ChatMessage | null {
   const maxLen = params.kind === 'emoji' ? 16 : params.kind === 'quick' ? 120 : 200;
-  const text = params.rawText.trim().slice(0, maxLen);
+  const text = stripControlChars(params.rawText).trim().slice(0, maxLen);
   if (!text) return null;
 
   return {
@@ -122,6 +128,7 @@ export class SlidingWindowLimiter {
   constructor(
     private readonly maxHits: number,
     private readonly windowMs: number,
+    private readonly maxEntries = 10_000,
   ) {}
 
   consume(key: string, now = Date.now()): { allowed: boolean; retryAfterMs: number } {
@@ -134,11 +141,16 @@ export class SlidingWindowLimiter {
     const active = validStart > 0 ? timestamps.slice(validStart) : timestamps;
 
     this.ops++;
-    if (this.ops % 500 === 0) {
+    if (this.ops % 500 === 0 || (!this.hits.has(key) && this.hits.size >= this.maxEntries)) {
       for (const [k, list] of this.hits.entries()) {
         if (list.length === 0 || list[list.length - 1] <= cutoff) {
           this.hits.delete(k);
         }
+      }
+      while (!this.hits.has(key) && this.hits.size >= this.maxEntries) {
+        const oldestKey = this.hits.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.hits.delete(oldestKey);
       }
     }
 

@@ -35,6 +35,7 @@ export interface GameRegistry {
   getSession(roomCode: string): GameSession | undefined;
   registerSession(session: GameSession): void;
   deleteSession(roomCode: string): void;
+  size?(): number;
 }
 
 interface InternalRoom {
@@ -42,6 +43,7 @@ interface InternalRoom {
   hostId: string;
   config: RoomConfig;
   players: Array<RoomPlayerSlot & { socketId: string; sessionToken: string }>;
+  kickedIds: Set<string>;
   status: 'waiting' | 'playing' | 'finished';
   graceTimers: Map<string, NodeJS.Timeout>;
 }
@@ -215,6 +217,7 @@ export class RoomManager {
           sessionToken,
         },
       ],
+      kickedIds: new Set(),
       status: 'waiting',
       graceTimers: new Map(),
     };
@@ -278,6 +281,9 @@ export class RoomManager {
       };
     }
 
+    if (room.kickedIds.has(player.id)) {
+      return { ok: false, error: 'You were removed from this room by the host' };
+    }
     if (room.status !== 'waiting') {
       return { ok: false, error: 'Match has already started' };
     }
@@ -408,6 +414,7 @@ export class RoomManager {
     if (idx === -1) return { ok: false, error: 'Player not found in room' };
 
     const [removed] = room.players.splice(idx, 1);
+    room.kickedIds.add(removed.id);
     const grace = room.graceTimers.get(removed.id);
     if (grace) {
       clearTimeout(grace);

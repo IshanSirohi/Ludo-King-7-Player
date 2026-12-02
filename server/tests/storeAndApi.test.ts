@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createStore, sanitizeUser, type StoredUser } from '../src/db/store';
 import { createLudoServer, type LudoServerInstance } from '../src/index';
-import { signAuthToken, verifyAuthToken } from '../src/utils/shared';
+import { SlidingWindowLimiter, signAuthToken, verifyAuthToken } from '../src/utils/shared';
 
 describe('Store & REST API routes', () => {
   let server: LudoServerInstance;
@@ -635,5 +635,74 @@ describe('Store & REST API routes', () => {
     });
     const selfBody = (await selfRes.json()) as { players: Array<{ id: string }> };
     expect(selfBody.players.some((p) => p.id === alpha.user.id)).toBe(false);
+  });
+
+  it('throttles per-account login brute-force, strips control chars, and bounds limiter memory & token length', async () => {
+    const reg = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'BruteTarget@ludo.io',
+        password: 'password123',
+        username: 'Al\u0007ice\nKing',
+      }),
+    });
+    expect(reg.status).toBe(201);
+    const regBody = (await reg.json()) as { user: { username: string } };
+    expect(regBody.user.username).toBe('AliceKing');
+
+    // 10 login attempts allowed per email window; 11th returns 429 before global 20/min IP limit
+    for (let i = 0; i < 10; i++) {
+      const attempt = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'brutetarget@ludo.io', password: 'wrongpass' }),
+      });
+      expect(attempt.status).toBe(401);
+    }
+    const locked = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'brutetarget@ludo.io', password: 'password123' }),
+    });
+    expect(locked.status).toBe(429);
+
+    // Oversized tokens fail immediately before HMAC verification
+    expect(verifyAuthToken(`${'a'.repeat(1100)}.sig`, 'test-secret')).toBeNull();
+
+    // SlidingWindowLimiter evicts oldest entries cleanly when maxEntries cap is reached
+    const capped = new SlidingWindowLimiter(5, 60_000, 3);
+    capped.consume('k1', 1000);
+    capped.consume('k2', 1001);
+    capped.consume('k3', 1002);
+    capped.consume('k4', 1003);
+    const hits = (capped as unknown as { hits: Map<string, number[]> }).hits;
+    expect(hits.size).toBeLessThanOrEqual(3);
+    expect(hits.has('k1')).toBe(false);
+    expect(hits.has('k4')).toBe(true);
+  });
+
+  it('rate limits profile updates per authenticated user', async () => {
+    const reg = await fetch(`${baseUrl}/api/auth/guest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ProfileSpammer' }),
+    });
+    const { user, token } = (await reg.json()) as { user: { id: string }; token: string };
+
+    for (let i = 0; i < 25; i++) {
+      const r = await fetch(`${baseUrl}/api/profile/${encodeURIComponent(user.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ username: `User_${i}` }),
+      });
+      expect(r.status).toBe(200);
+    }
+    const blocked = await fetch(`${baseUrl}/api/profile/${encodeURIComponent(user.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ username: 'User_25' }),
+    });
+    expect(blocked.status).toBe(429);
   });
 });
