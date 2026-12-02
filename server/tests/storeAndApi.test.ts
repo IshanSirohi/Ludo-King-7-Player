@@ -590,4 +590,50 @@ describe('Store & REST API routes', () => {
     });
     expect(blockedFriend.status).toBe(429);
   });
+
+  it('searches registered/guest players by prefix/substring while excluding self and AI champs', async () => {
+    const createGuest = async (username: string) =>
+      (await (
+        await fetch(`${baseUrl}/api/auth/guest`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username }),
+        })
+      ).json()) as { user: { id: string; username: string }; token: string };
+
+    const alpha = await createGuest('Alpha');
+    await createGuest('Harsh');
+    await createGuest('Harish');
+    await createGuest('Rohan');
+    await createGuest('Meera');
+    await server.store.createGuestUser({ id: 'champ-harry', username: 'HarryBot' });
+
+    const unauth = await fetch(`${baseUrl}/api/friends/search?q=h`);
+    expect(unauth.status).toBe(401);
+
+    const hRes = await fetch(`${baseUrl}/api/friends/search?q=h`, {
+      headers: { Authorization: `Bearer ${alpha.token}` },
+    });
+    expect(hRes.status).toBe(200);
+    const hBody = (await hRes.json()) as {
+      ok: boolean;
+      players: Array<{ id: string; username: string; online: boolean }>;
+    };
+    const names = hBody.players.map((p) => p.username);
+    expect(names).toContain('Harsh');
+    expect(names).toContain('Harish');
+    expect(names).toContain('Rohan');
+    expect(names).not.toContain('Meera');
+    expect(names).not.toContain('HarryBot');
+    expect(names.indexOf('Harsh')).toBeLessThan(names.indexOf('Rohan'));
+    expect(names.indexOf('Harish')).toBeLessThan(names.indexOf('Rohan'));
+    expect(hBody.players.every((p) => typeof p.online === 'boolean')).toBe(true);
+
+    // Excludes the searching player themselves
+    const selfRes = await fetch(`${baseUrl}/api/friends/search?q=Al`, {
+      headers: { Authorization: `Bearer ${alpha.token}` },
+    });
+    const selfBody = (await selfRes.json()) as { players: Array<{ id: string }> };
+    expect(selfBody.players.some((p) => p.id === alpha.user.id)).toBe(false);
+  });
 });

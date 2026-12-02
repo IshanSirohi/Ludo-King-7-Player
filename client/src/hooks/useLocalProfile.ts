@@ -373,6 +373,15 @@ export function useLocalProfile() {
     return res.friends;
   }, [user.id]);
 
+  const searchPlayers = useCallback(async (query: string): Promise<LeaderboardEntry[]> => {
+    const clean = query.trim();
+    if (!clean) return [];
+    const res = await apiJson<{ players: LeaderboardEntry[] }>(
+      `/api/friends/search?q=${encodeURIComponent(clean)}`,
+    );
+    return res.players;
+  }, []);
+
   const addFriend = useCallback(
     async (friendQuery: string) => {
       const res = await apiJson<{ user: UserProfile; friend: LeaderboardEntry }>(
@@ -436,6 +445,7 @@ export function useLocalProfile() {
     fetchLeaderboard,
     fetchMatchHistory,
     fetchFriends,
+    searchPlayers,
     addFriend,
   };
 }

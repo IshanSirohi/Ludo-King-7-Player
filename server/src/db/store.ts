@@ -194,6 +194,7 @@ export interface DataStore {
   ): Promise<{ user: UserProfile; rewardType: 'coins' | 'gems'; amount: number; segmentIndex: number }>;
   addFriend(userId: string, friendQuery: string): Promise<{ user: UserProfile; friend: LeaderboardEntry }>;
   getFriends(userId: string): Promise<LeaderboardEntry[]>;
+  searchUsers(excludeUserId: string, query: string, limit?: number): Promise<LeaderboardEntry[]>;
   adjustCoins(userId: string, delta: number): Promise<UserProfile | null>;
   deductLeavePenalty(userId: string): Promise<{ user: UserProfile; deducted: number }>;
   recordMatch(record: MatchRecord, deltas: Map<string, MatchStatDelta>): Promise<void>;
@@ -562,6 +563,28 @@ class MemoryJsonStore implements DataStore {
     return list;
   }
 
+  async searchUsers(excludeUserId: string, rawQuery: string, limit = 10): Promise<LeaderboardEntry[]> {
+    const query = rawQuery.trim().slice(0, 24);
+    if (!query) return [];
+    const qLower = query.toLowerCase();
+    const capped = Math.max(1, Math.min(20, limit));
+    return Array.from(this.users.values())
+      .filter(
+        (u) =>
+          u.id !== excludeUserId &&
+          !u.id.startsWith('champ-') &&
+          (u.username.toLowerCase().includes(qLower) || u.id.toLowerCase() === qLower),
+      )
+      .sort((a, b) => {
+        const aPre = a.username.toLowerCase().startsWith(qLower) ? 1 : 0;
+        const bPre = b.username.toLowerCase().startsWith(qLower) ? 1 : 0;
+        if (aPre !== bPre) return bPre - aPre;
+        return b.stats.wins - a.stats.wins || b.xp - a.xp;
+      })
+      .slice(0, capped)
+      .map(toLeaderboardEntry);
+  }
+
   async adjustCoins(userId: string, delta: number): Promise<UserProfile | null> {
     const user = this.users.get(userId);
     if (!user) return null;
@@ -882,6 +905,31 @@ class MongoStore implements DataStore {
     if (!user || user.friends.length === 0) return [];
     const friends = await this.UserModel.find({ id: { $in: user.friends } }).lean<StoredUser[]>();
     return friends.map(toLeaderboardEntry);
+  }
+
+  async searchUsers(excludeUserId: string, rawQuery: string, limit = 10): Promise<LeaderboardEntry[]> {
+    const query = rawQuery.trim().slice(0, 24);
+    if (!query) return [];
+    const capped = Math.max(1, Math.min(20, limit));
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const qLower = query.toLowerCase();
+    const candidates = await this.UserModel.find({
+      id: { $ne: excludeUserId, $not: /^champ-/ },
+      $or: [{ id: query }, { username: { $regex: new RegExp(escaped, 'i') } }],
+    })
+      .sort({ 'stats.wins': -1, xp: -1 })
+      .limit(capped * 3)
+      .lean<StoredUser[]>();
+
+    return candidates
+      .sort((a, b) => {
+        const aPre = a.username.toLowerCase().startsWith(qLower) ? 1 : 0;
+        const bPre = b.username.toLowerCase().startsWith(qLower) ? 1 : 0;
+        if (aPre !== bPre) return bPre - aPre;
+        return b.stats.wins - a.stats.wins || b.xp - a.xp;
+      })
+      .slice(0, capped)
+      .map(toLeaderboardEntry);
   }
 
   async adjustCoins(userId: string, delta: number): Promise<UserProfile | null> {

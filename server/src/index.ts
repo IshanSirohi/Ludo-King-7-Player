@@ -165,8 +165,16 @@ export async function createLudoServer(options?: {
   const voiceLimiter = new SlidingWindowLimiter(60, 5_000);
   const roomLimiter = new SlidingWindowLimiter(10, 60_000);
   const roomIpLimiter = new SlidingWindowLimiter(15, 60_000);
+  const userSockets = new Map<string, Set<string>>();
 
-  app.use('/api', createApiRouter({ store, jwtSecret }));
+  app.use(
+    '/api',
+    createApiRouter({
+      store,
+      jwtSecret,
+      isUserOnline: (uid) => (userSockets.get(uid)?.size ?? 0) > 0,
+    }),
+  );
 
   io.use((socket, next) => {
     const authToken = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token.trim() : '';
@@ -204,6 +212,10 @@ export async function createLudoServer(options?: {
   };
 
   io.on('connection', (socket) => {
+    const activeSet = userSockets.get(socket.data.userId) ?? new Set<string>();
+    activeSet.add(socket.id);
+    userSockets.set(socket.data.userId, activeSet);
+
     const socketEventLimiter = new SlidingWindowLimiter(35, 5_000);
     socket.use(([event], next) => {
       // High-rate WebRTC trickle ICE / mute events are bounded by voiceLimiter below
@@ -360,6 +372,62 @@ export async function createLudoServer(options?: {
       }
     });
 
+    socket.on('room:invite', (payload, ack) => {
+      const safe = asRecord(payload);
+      const roomCode = normalizeRoomCode(safe.roomCode);
+      const targetUserId = typeof safe.targetUserId === 'string' ? safe.targetUserId.trim() : '';
+      if (!roomCode || !targetUserId) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Invalid invite request' });
+        return;
+      }
+      if (targetUserId === socket.data.userId) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Cannot invite yourself' });
+        return;
+      }
+      if (!chatLimiter.consume(socket.data.userId || socket.id).allowed) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Slow down! Too many invites sent.' });
+        return;
+      }
+      const ctx = rooms.getInviteContext(socket.id, roomCode);
+      if (!ctx.ok) {
+        if (typeof ack === 'function') ack({ ok: false, error: ctx.error });
+        return;
+      }
+      if (ctx.memberIds.has(targetUserId)) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Player is already in the room' });
+        return;
+      }
+      void (async () => {
+        try {
+          const callerProfile = await store.getUserById(socket.data.userId);
+          if (!callerProfile || !callerProfile.friends.includes(targetUserId)) {
+            if (typeof ack === 'function') ack({ ok: false, error: 'Add this player as a friend first' });
+            return;
+          }
+          const targets = userSockets.get(targetUserId);
+          if (!targets || targets.size === 0) {
+            if (typeof ack === 'function') ack({ ok: false, error: 'Friend is offline right now (copy invite link instead)' });
+            return;
+          }
+          const invite = {
+            roomCode: ctx.roomCode,
+            inviterId: ctx.inviter.id,
+            inviterName: ctx.inviter.name,
+            inviterAvatar: ctx.inviter.avatar,
+            mode: ctx.mode,
+            playerCount: ctx.playerCount,
+            createdAt: Date.now(),
+          };
+          for (const targetSid of targets) {
+            io.to(targetSid).emit('room:invited', invite);
+          }
+          if (typeof ack === 'function') ack({ ok: true });
+        } catch {
+          if (typeof ack === 'function') ack({ ok: false, error: 'Failed to send invite' });
+        }
+      })();
+    });
+
     socket.on('queue:join', (payload) => {
       if (!isRecord(payload)) {
         socket.emit('queue:error', { message: 'Invalid queue payload' });
@@ -514,6 +582,11 @@ export async function createLudoServer(options?: {
     });
 
     socket.on('disconnect', () => {
+      const set = userSockets.get(socket.data.userId);
+      if (set) {
+        set.delete(socket.id);
+        if (set.size === 0) userSockets.delete(socket.data.userId);
+      }
       matchmaker.handleDisconnect(socket.id);
       voice.handleDisconnect(socket.id);
       rooms.handleDisconnect(socket.id);

@@ -56,12 +56,14 @@ function createRateLimitMiddleware(limiter: SlidingWindowLimiter, keyFn: (req: R
 export function createApiRouter(deps: {
   store: DataStore;
   jwtSecret?: string;
+  isUserOnline?: (userId: string) => boolean;
 }): Router {
   const router = Router();
   const secret = resolveJwtSecret(deps.jwtSecret);
   const authLimiter = new SlidingWindowLimiter(20, 60_000);
   const rewardsLimiter = new SlidingWindowLimiter(15, 60_000);
   const socialLimiter = new SlidingWindowLimiter(20, 60_000);
+  const searchLimiter = new SlidingWindowLimiter(45, 60_000);
 
   const requireAuth = (req: Request, res: Response, next: NextFunction) => {
     const token = extractBearerToken(req.headers.authorization);
@@ -90,6 +92,12 @@ export function createApiRouter(deps: {
     socialLimiter,
     (req) => req.userId || req.ip || 'unknown',
     'Too many friend requests, please wait a moment',
+  );
+
+  const limitSearchByUser = createRateLimitMiddleware(
+    searchLimiter,
+    (req) => req.userId || req.ip || 'unknown',
+    'Too many search requests, slow down a moment',
   );
 
   router.get('/health', (_req, res) => {
@@ -258,11 +266,30 @@ export function createApiRouter(deps: {
   );
 
   router.get(
+    '/friends/search',
+    requireAuth,
+    limitSearchByUser,
+    asyncHandler(async (req, res) => {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const raw = await deps.store.searchUsers(req.userId!, q, 12);
+      const players = raw.map((p) => ({
+        ...p,
+        online: deps.isUserOnline ? deps.isUserOnline(p.id) : false,
+      }));
+      res.json({ ok: true, players });
+    }),
+  );
+
+  router.get(
     '/friends/:userId',
     requireAuth,
     asyncHandler(async (req, res) => {
       const userId = assertSelf(req, req.params.userId);
-      const friends = await deps.store.getFriends(userId);
+      const rawFriends = await deps.store.getFriends(userId);
+      const friends = rawFriends.map((f) => ({
+        ...f,
+        online: deps.isUserOnline ? deps.isUserOnline(f.id) : false,
+      }));
       res.json({ ok: true, friends });
     }),
   );

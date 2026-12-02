@@ -535,4 +535,124 @@ describe('GameSession authoritative rules & Socket.IO trust boundary', () => {
       await server.stop();
     }
   });
+
+  it('auto-moves single legal option immediately when handleToggleAutoMove enables it mid-turn', async () => {
+    const mock = createMockIO();
+    const rolls = [6];
+    const session = new GameSession({
+      roomCode: 'AUTO01',
+      config: BASE_CONFIG,
+      players: [
+        { id: 'p1', name: 'P1', avatar: 'crown', color: 0, isBot: false },
+        { id: 'p2', name: 'P2', avatar: 'yellow', color: 2, isBot: false },
+      ],
+      sessionTokensByPlayer: new Map([
+        ['p1', 'tok-1'],
+        ['p2', 'tok-2'],
+      ]),
+      io: mock.io as never,
+      store,
+      rollDiceFn: () => rolls.shift() ?? 1,
+      autoMoveDelayMs: 25,
+    });
+    session.bindSocket('s1', 'p1');
+    session.bindSocket('s2', 'p2');
+    session.start();
+
+    // Roll a 6 while all 4 tokens are in yard -> 1 distinct legal choice (enter tile 0)
+    expect(session.handleRollDice('s1').ok).toBe(true);
+    expect(session.getState().phase).toBe('moving');
+    expect(session.getState().players[0].tokens[0].progress).toBe(-1);
+
+    // Enable Auto-Move mid-turn from in-game settings -> schedules and executes the move automatically
+    session.handleToggleAutoMove('s1', true);
+    expect(session.getState().players[0].autoMove).toBe(true);
+
+    await wait(60);
+    expect(session.getState().players[0].tokens[0].progress).toBe(0);
+    expect(session.getState().phase).toBe('rolling');
+
+    session.destroy();
+  });
+
+  it('delivers room:invite only from room members to online added friends', async () => {
+    const server: LudoServerInstance = await createLudoServer({ mongoUri: '', jsonPath: null, jwtSecret: 'inv-secret' });
+    const port = await server.start(0);
+    const url = `http://127.0.0.1:${port}`;
+
+    const host = await createGuestAuth(url, 'HostUser');
+    const friend = await createGuestAuth(url, 'FriendUser');
+    const stranger = await createGuestAuth(url, 'StrangerUser');
+    const offlineFriend = await createGuestAuth(url, 'OfflineFriend');
+
+    // Host adds FriendUser & OfflineFriend
+    for (const target of [friend.id, offlineFriend.id]) {
+      const res = await fetch(`${url}/api/friends/add`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${host.token}` },
+        body: JSON.stringify({ friendId: target }),
+      });
+      expect(res.status).toBe(200);
+    }
+
+    const cHost = await connectClient(url, host.token);
+    const cFriend = await connectClient(url, friend.token);
+    const cStranger = await connectClient(url, stranger.token);
+
+    try {
+      // Online search flag distinguishes connected vs disconnected users
+      const searchRes = await fetch(`${url}/api/friends/search?q=Friend`, {
+        headers: { Authorization: `Bearer ${host.token}` },
+      });
+      const searchBody = (await searchRes.json()) as {
+        players: Array<{ id: string; online: boolean }>;
+      };
+      expect(searchBody.players.find((p) => p.id === friend.id)?.online).toBe(true);
+      expect(searchBody.players.find((p) => p.id === offlineFriend.id)?.online).toBe(false);
+
+      const createAck = await new Promise<{ ok: true; room: { code: string } }>((resolve) => {
+        cHost.emit(
+          'room:create',
+          { player: { id: host.id, name: 'HostUser', avatar: 'crown' }, config: { playerCount: 2 } },
+          (res) => resolve(res as never),
+        );
+      });
+      const roomCode = createAck.room.code;
+
+      const emitInvite = (sock: TypedClient, targetUserId: string) =>
+        new Promise<{ ok: boolean; error?: string }>((resolve) => {
+          sock.emit('room:invite', { roomCode, targetUserId }, (res) => resolve(res));
+        });
+
+      // Blocks inviting non-friend, offline friend, and invites from non-members
+      expect((await emitInvite(cHost, stranger.id)).ok).toBe(false);
+      expect((await emitInvite(cHost, offlineFriend.id)).ok).toBe(false);
+      expect((await emitInvite(cStranger, friend.id)).ok).toBe(false);
+
+      // Delivers invite to connected friend
+      const received = new Promise<{
+        roomCode: string;
+        inviterId: string;
+        inviterName: string;
+        mode: string;
+        playerCount: number;
+      }>((resolve) => {
+        cFriend.once('room:invited', (payload) => resolve(payload));
+      });
+
+      const okAck = await emitInvite(cHost, friend.id);
+      expect(okAck.ok).toBe(true);
+
+      const invite = await received;
+      expect(invite.roomCode).toBe(roomCode);
+      expect(invite.inviterId).toBe(host.id);
+      expect(invite.inviterName).toBe('HostUser');
+      expect(invite.playerCount).toBe(2);
+    } finally {
+      cHost.disconnect();
+      cFriend.disconnect();
+      cStranger.disconnect();
+      await server.stop();
+    }
+  });
 });

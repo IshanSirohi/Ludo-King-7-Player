@@ -18,6 +18,7 @@ import {
   type ChatMessage,
   type ColorIndex,
   type GameMode,
+  type LeaderboardEntry,
   type PlayerCount,
   type RoomConfig,
   type RoomState,
@@ -40,6 +41,8 @@ interface RoomLobbyProps {
   onKickPlayer: (targetPlayerId: string) => void;
   onStartMatch: () => Promise<{ ok: boolean; error?: string }>;
   onSendChat: (text: string) => void;
+  onFetchFriends?: () => Promise<LeaderboardEntry[]>;
+  onInviteFriend?: (roomCode: string, targetUserId: string) => Promise<{ ok: boolean; error?: string }>;
   onUiClick?: () => void;
 }
 
@@ -55,13 +58,31 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   onKickPlayer,
   onStartMatch,
   onSendChat,
+  onFetchFriends,
+  onInviteFriend,
   onUiClick,
 }) => {
   const [copiedType, setCopiedType] = useState<'code' | 'url' | null>(null);
   const [chatText, setChatText] = useState('');
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const [friends, setFriends] = useState<LeaderboardEntry[]>([]);
+  const [invitedIds, setInvitedIds] = useState<Set<string>>(() => new Set());
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!onFetchFriends) return;
+    let cancelled = false;
+    void onFetchFriends()
+      .then((rows) => {
+        if (!cancelled) setFriends(rows);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [onFetchFriends, room.code]);
 
   useEffect(
     () => () => {
@@ -341,6 +362,78 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             <p className="text-xs font-bold text-amber-200/90">
               Team-Up requires 4 or 6 players (or enable Fill Bots on a 4P/6P table).
             </p>
+          )}
+
+          {onInviteFriend && friends.length > 0 && room.players.length < room.config.playerCount && (
+            <div className="rounded-2xl bg-slate-950/45 border border-sky-300/20 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-sky-200">
+                  Invite Added Friends
+                </span>
+                {onFetchFriends && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUiClick?.();
+                      void onFetchFriends().then(setFriends).catch(() => {});
+                    }}
+                    className="text-[11px] font-bold text-amber-300 hover:underline cursor-pointer"
+                  >
+                    Refresh
+                  </button>
+                )}
+              </div>
+              {inviteNotice && (
+                <div className="rounded-lg bg-sky-500/20 border border-sky-300/35 px-2.5 py-1 text-[11px] font-bold text-sky-100">
+                  {inviteNotice}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {friends.map((f) => {
+                  const inRoom = room.players.some((p) => p.id === f.id);
+                  const sent = invitedIds.has(f.id);
+                  return (
+                    <div
+                      key={f.id}
+                      className="flex items-center gap-2 rounded-xl bg-slate-900/75 border border-white/15 px-2.5 py-1.5 text-xs"
+                    >
+                      <span>{formatAvatarDisplay(f.avatar)}</span>
+                      <span className="font-bold text-white flex items-center gap-1">
+                        {f.username}
+                        {f.online && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" title="Online now" />
+                        )}
+                      </span>
+                      {inRoom ? (
+                        <span className="text-[10px] font-bold text-emerald-300">Joined</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            onUiClick?.();
+                            setInviteNotice(null);
+                            const res = await onInviteFriend(room.code, f.id);
+                            if (res.ok) {
+                              setInvitedIds((prev) => new Set(prev).add(f.id));
+                              setInviteNotice(`Invite sent to ${f.username}!`);
+                            } else {
+                              setInviteNotice(res.error || 'Could not send invite');
+                            }
+                          }}
+                          className={`rounded-lg px-2 py-0.5 text-[10px] font-extrabold cursor-pointer ${
+                            sent
+                              ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                              : 'btn-3d btn-3d-gold'
+                          }`}
+                        >
+                          {sent ? 'Sent ✓' : 'Invite'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </section>
 

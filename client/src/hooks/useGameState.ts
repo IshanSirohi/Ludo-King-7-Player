@@ -4,6 +4,7 @@ import {
   applyRollDice,
   chooseBotMove,
   createGameState,
+  getDistinctLegalMoves,
   getGlobalTile,
   hasSingleDistinctLegalMove,
   isSafeGlobalTile,
@@ -19,6 +20,7 @@ import {
   type PlayerIdentityPayload,
   type QueueStatus,
   type RoomConfig,
+  type RoomInvitePayload,
   type RoomState,
 } from '@ludo/shared';
 import { useSocket } from './useSocket';
@@ -179,9 +181,12 @@ export function useGameState({ playerId, autoMovePreference, onSoundEvent }: Use
   const [matchRecord, setMatchRecord] = useState<MatchRecord | null>(null);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [pendingInvites, setPendingInvites] = useState<RoomInvitePayload[]>([]);
   const [savedPassNPlay, setSavedPassNPlay] = useState<SavedPassNPlayInfo | null>(() =>
     readSavedPassNPlay(),
   );
+
+  const lastAutoSyncRef = useRef<string | null>(null);
 
   const localStartTimeRef = useRef<number>(Date.now());
   const lastLocalRollAtRef = useRef<number>(0);
@@ -434,9 +439,15 @@ export function useGameState({ playerId, autoMovePreference, onSoundEvent }: Use
       }
     };
 
+    const onRoomInvited = (invite: RoomInvitePayload) => {
+      setPendingInvites((prev) => [invite, ...prev.filter((i) => i.roomCode !== invite.roomCode)].slice(0, 3));
+      onSoundRef.current?.('turnAlert');
+    };
+
     socket.on('room:state', onRoomState);
     socket.on('room:error', onRoomError);
     socket.on('room:closed', onRoomClosed);
+    socket.on('room:invited', onRoomInvited);
     socket.on('queue:status', onQueueStatus);
     socket.on('queue:matched', onQueueMatched);
     socket.on('queue:error', onQueueError);
@@ -453,6 +464,7 @@ export function useGameState({ playerId, autoMovePreference, onSoundEvent }: Use
       socket.off('room:state', onRoomState);
       socket.off('room:error', onRoomError);
       socket.off('room:closed', onRoomClosed);
+      socket.off('room:invited', onRoomInvited);
       socket.off('queue:status', onQueueStatus);
       socket.off('queue:matched', onQueueMatched);
       socket.off('queue:error', onQueueError);
@@ -606,15 +618,31 @@ export function useGameState({ playerId, autoMovePreference, onSoundEvent }: Use
         });
       }
 
-      if ((autoMovePreference || mover?.autoMove) && hasSingleDistinctLegalMove(gameState)) {
-        return scheduleLocal(350, () => {
-          const cur = gameStateRef.current;
-          if (!cur || cur.phase !== 'moving' || cur.legalMoves.length === 0) return;
-          performLocalMove(cur, cur.legalMoves[0]);
-        });
+      if (autoMovePreference && mover && !mover.isBot && hasSingleDistinctLegalMove(gameState)) {
+        const singleToken = getDistinctLegalMoves(gameState)[0];
+        if (singleToken !== undefined) {
+          return scheduleLocal(320, () => {
+            const cur = gameStateRef.current;
+            if (!cur || cur.phase !== 'moving' || cur.legalMoves.length === 0) return;
+            performLocalMove(cur, singleToken);
+          });
+        }
       }
     }
   }, [isLocalMode, matchSource, gameState, autoMovePreference, performLocalRoll, performLocalMove]);
+
+  // Keep server player.autoMove aligned with local setting when networked match starts or preference changes
+  useEffect(() => {
+    if (isLocalMode || !gameState || gameState.status !== 'playing') return;
+    const syncKey = `${gameState.roomCode}:${autoMovePreference}`;
+    if (lastAutoSyncRef.current === syncKey) return;
+    const me = gameState.players.find((p) => p.id === playerId);
+    if (!me || me.isBot) return;
+    lastAutoSyncRef.current = syncKey;
+    if (me.autoMove !== autoMovePreference) {
+      socket.emit('game:toggle-auto-move', { roomCode: gameState.roomCode, autoMove: autoMovePreference });
+    }
+  }, [isLocalMode, gameState, playerId, autoMovePreference, socket]);
 
   // Networked Room Actions
   const createRoom = useCallback(
@@ -961,10 +989,26 @@ export function useGameState({ playerId, autoMovePreference, onSoundEvent }: Use
         );
         return;
       }
+      lastAutoSyncRef.current = `${cur.roomCode}:${autoMove}`;
       socket.emit('game:toggle-auto-move', { roomCode: cur.roomCode, autoMove });
     },
     [isLocalMode, socket],
   );
+
+  const inviteFriendToRoom = useCallback(
+    (roomCode: string, targetUserId: string) =>
+      new Promise<{ ok: boolean; error?: string }>((resolve) => {
+        socket.emit('room:invite', { roomCode, targetUserId }, (res) => {
+          resolve(res.ok ? { ok: true } : { ok: false, error: res.error });
+        });
+      }),
+    [socket],
+  );
+
+  const dismissInvite = useCallback((roomCode: string) => {
+    const clean = roomCode.trim().toUpperCase();
+    setPendingInvites((prev) => prev.filter((i) => i.roomCode !== clean));
+  }, []);
 
   const resignOrLeaveMatch = useCallback(() => {
     clearLocalTimer();
@@ -1056,6 +1100,9 @@ export function useGameState({ playerId, autoMovePreference, onSoundEvent }: Use
     clearBanner,
     errorMessage,
     clearError,
+    pendingInvites,
+    inviteFriendToRoom,
+    dismissInvite,
     savedPassNPlay,
     createRoom,
     joinRoom,

@@ -4,7 +4,6 @@ import {
   getTokenCoordinates,
   type GameState,
   type Player,
-  type PlayerCount,
   type Point,
 } from '@ludo/shared';
 import { soundEngine } from '../../audio/soundEngine';
@@ -24,14 +23,15 @@ export interface TokenLayerProps {
   idPrefix: string;
 }
 
-const STEP_MS = 120;
-const REVERSE_GLIDE_MS = 320;
+const STEP_MS = 100;
+const REVERSE_GLIDE_MS = 300;
 
 interface ForwardAnim {
   kind: 'forward';
   armIndex: number;
-  waypoints: number[];
-  fromYardSlot: number;
+  waypointsPx: Point[];
+  fromYard: boolean;
+  fromScale: number;
   startTime: number;
   stepMs: number;
   lastSoundStep: number;
@@ -41,7 +41,7 @@ interface CaptureAnim {
   kind: 'capture';
   key: string;
   armIndex: number;
-  fromProgress: number;
+  fromPt: Point;
   startTime: number;
   delayMs: number;
   durationMs: number;
@@ -51,6 +51,20 @@ interface CaptureAnim {
 }
 
 type TokenAnim = ForwardAnim | CaptureAnim;
+
+function formatCssPose(coord: Point, relScale: number): string {
+  const x = coord.x.toFixed(2);
+  const y = coord.y.toFixed(2);
+  return Math.abs(relScale - 1) > 0.002
+    ? `translate(${x}px, ${y}px) scale(${relScale.toFixed(3)})`
+    : `translate(${x}px, ${y}px)`;
+}
+
+function clearTokenCssTransform(el: SVGGElement | undefined): void {
+  if (!el) return;
+  el.style.transform = '';
+  el.style.willChange = '';
+}
 
 function tokenKey(playerId: string, tokenId: number): string {
   return `${playerId}:${tokenId}`;
@@ -92,47 +106,37 @@ function evaluateAnimPose(
   anim: TokenAnim,
   restCoord: Point,
   restScale: number,
-  playerCount: PlayerCount,
   tileSize: number,
   frameNow: number,
 ): { coord: Point; relScale: number } {
   if (anim.kind === 'forward') {
-    const totalSteps = anim.waypoints.length - 1;
-    const elapsed = Math.max(0, frameNow - anim.startTime);
+    const totalSteps = anim.waypointsPx.length - 1;
+    const elapsed = anim.startTime < 0 ? 0 : Math.max(0, frameNow - anim.startTime);
     const rawStep = Math.min(totalSteps - 0.0001, elapsed / anim.stepMs);
     const stepIdx = Math.floor(rawStep);
     const u = rawStep - stepIdx;
-    const fromP = anim.waypoints[stepIdx];
-    const toP = anim.waypoints[stepIdx + 1];
+    // Blended cosine ease softens corners while preserving brisk hop cadence
+    const moveU = 0.65 * u + 0.35 * (0.5 - 0.5 * Math.cos(Math.PI * u));
 
-    const p0 = getTokenCoordinates(
-      playerCount,
-      anim.armIndex,
-      fromP,
-      fromP < 0 ? anim.fromYardSlot : 0,
-      1,
-      tileSize,
-    );
-    const p1 =
-      stepIdx === totalSteps - 1
-        ? restCoord
-        : getTokenCoordinates(playerCount, anim.armIndex, toP, 0, 1, tileSize);
+    const p0 = anim.waypointsPx[stepIdx];
+    const p1 = stepIdx === totalSteps - 1 ? restCoord : anim.waypointsPx[stepIdx + 1];
 
-    const parabola = 4 * u * (1 - u);
-    const hopHeight = tileSize * 0.44 * parabola;
-    const apexScale = lerp(fromP < 0 ? getYardPawnScale(playerCount) : 1, restScale, u);
-    const scale = apexScale * (1 + 0.26 * parabola);
+    const hopWave = Math.sin(Math.PI * u);
+    const hopHeight = tileSize * 0.42 * hopWave;
+    const startScale = anim.fromYard && stepIdx === 0 ? anim.fromScale : restScale;
+    const baseScale = lerp(startScale, restScale, u);
+    const scale = baseScale * (1 + 0.22 * hopWave);
     return {
       coord: {
-        x: lerp(p0.x, p1.x, u),
-        y: lerp(p0.y, p1.y, u) - hopHeight,
+        x: lerp(p0.x, p1.x, moveU),
+        y: lerp(p0.y, p1.y, moveU) - hopHeight,
       },
       relScale: restScale > 0 ? scale / restScale : 1,
     };
   }
 
-  const elapsed = frameNow - anim.startTime;
-  const fromPt = getTokenCoordinates(playerCount, anim.armIndex, anim.fromProgress, 0, 1, tileSize);
+  const elapsed = anim.startTime < 0 ? 0 : Math.max(0, frameNow - anim.startTime);
+  const fromPt = anim.fromPt;
   if (elapsed < anim.delayMs) {
     return {
       coord: fromPt,
@@ -152,7 +156,7 @@ function evaluateAnimPose(
   };
 }
 
-export const TokenLayer: React.FC<TokenLayerProps> = ({
+export const TokenLayer: React.FC<TokenLayerProps> = React.memo(({
   gameState,
   tileSize,
   colorblindMode = false,
@@ -180,14 +184,8 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
   onCaptureImpactRef.current = onCaptureImpact;
   const muteSfxRef = useRef(muteBoardSfx);
   muteSfxRef.current = muteBoardSfx;
-  const trackMetaRef = useRef({
-    playerCount: gameState.config.playerCount,
-    tileSize,
-  });
-  trackMetaRef.current = {
-    playerCount: gameState.config.playerCount,
-    tileSize,
-  };
+  const tileSizeRef = useRef(tileSize);
+  tileSizeRef.current = tileSize;
 
   // Detect progress transitions before browser paint to prevent a 1-frame teleport flash
   useLayoutEffect(() => {
@@ -206,6 +204,9 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
       gameState.turnSeq - prev.turnSeq > 2
     ) {
       const hadAnims = animMapRef.current.size > 0;
+      for (const key of animMapRef.current.keys()) {
+        clearTokenCssTransform(tokenGroupRefs.current.get(key));
+      }
       animMapRef.current.clear();
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
@@ -222,7 +223,7 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
       return;
     }
 
-    const now = performance.now();
+    const playerCount = gameState.config.playerCount;
     let maxForwardMs = 0;
     let addedAnim = false;
     const pendingCaptures: Array<{ player: Player; tokenId: number; fromProgress: number }> = [];
@@ -238,12 +239,23 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
           if (steps.length > 0 && steps.length <= 18) {
             const totalMs = steps.length * STEP_MS;
             if (totalMs > maxForwardMs) maxForwardMs = totalMs;
+            const waypointsPx = [prevProg, ...steps].map((wp, idx) =>
+              getTokenCoordinates(
+                playerCount,
+                p.armIndex,
+                wp,
+                idx === 0 && wp < 0 ? t.id : 0,
+                1,
+                tileSize,
+              ),
+            );
             animMapRef.current.set(key, {
               kind: 'forward',
               armIndex: p.armIndex,
-              waypoints: [prevProg, ...steps],
-              fromYardSlot: prevProg < 0 ? t.id : 0,
-              startTime: now,
+              waypointsPx,
+              fromYard: prevProg < 0,
+              fromScale: prevProg < 0 ? getYardPawnScale(playerCount) : 1,
+              startTime: -1,
               stepMs: STEP_MS,
               lastSoundStep: -1,
             });
@@ -262,8 +274,8 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
         kind: 'capture',
         key,
         armIndex: cap.player.armIndex,
-        fromProgress: cap.fromProgress,
-        startTime: now,
+        fromPt: getTokenCoordinates(playerCount, cap.player.armIndex, cap.fromProgress, 0, 1, tileSize),
+        startTime: -1,
         delayMs: maxForwardMs,
         durationMs: REVERSE_GLIDE_MS,
         impactFired: false,
@@ -280,6 +292,17 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
     };
 
     if (addedAnim) {
+      // Paint frame-0 pose on GPU layer before first browser composite so pawns never flash at restCoord
+      for (const [key, anim] of animMapRef.current.entries()) {
+        if (anim.startTime >= 0) continue;
+        const el = tokenGroupRefs.current.get(key);
+        const rest = tokenRestRef.current.get(key);
+        if (el && rest) {
+          const pose = evaluateAnimPose(anim, rest.coord, rest.scale, tileSize, 0);
+          el.style.willChange = 'transform';
+          el.style.transform = formatCssPose(pose.coord, pose.relScale);
+        }
+      }
       setAnimTick((n) => (n + 1) % 1_000_000);
     }
 
@@ -287,11 +310,15 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
       const loop = (frameNow: number) => {
         let activeCount = 0;
         let finishedAny = false;
-        const { playerCount, tileSize: ts } = trackMetaRef.current;
+        const ts = tileSizeRef.current;
 
         for (const [key, anim] of animMapRef.current.entries()) {
+          if (anim.startTime < 0) {
+            anim.startTime = frameNow;
+          }
+
           if (anim.kind === 'forward') {
-            const totalSteps = anim.waypoints.length - 1;
+            const totalSteps = anim.waypointsPx.length - 1;
             const elapsed = frameNow - anim.startTime;
             const stepIdx = Math.min(totalSteps - 1, Math.max(0, Math.floor(elapsed / anim.stepMs)));
 
@@ -314,18 +341,10 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
             const elapsed = frameNow - anim.startTime;
             if (elapsed >= anim.delayMs && !anim.impactFired) {
               anim.impactFired = true;
-              const impactPos = getTokenCoordinates(
-                playerCount,
-                anim.armIndex,
-                anim.fromProgress,
-                0,
-                1,
-                ts,
-              );
               onCaptureImpactRef.current?.({
                 id: `${anim.key}-${Math.round(frameNow)}`,
-                x: impactPos.x,
-                y: impactPos.y,
+                x: anim.fromPt.x,
+                y: anim.fromPt.y,
                 primaryColor: anim.colorPrimary,
                 lightColor: anim.colorLight,
                 tileSize: ts,
@@ -339,18 +358,16 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
             }
           }
 
-          // Mutate only active moving pawn DOM transform directly (zero 60fps React re-renders)
+          // Drive active pawn via GPU-composited CSS transform (zero per-frame SVG attr re-rasterization)
           const el = tokenGroupRefs.current.get(key);
           const rest = tokenRestRef.current.get(key);
-          if (el && rest) {
-            if (animMapRef.current.has(key)) {
-              const pose = evaluateAnimPose(anim, rest.coord, rest.scale, playerCount, ts, frameNow);
-              el.setAttribute(
-                'transform',
-                `translate(${pose.coord.x.toFixed(2)}, ${pose.coord.y.toFixed(2)}) scale(${pose.relScale.toFixed(3)})`,
-              );
+          if (el) {
+            if (animMapRef.current.has(key) && rest) {
+              const pose = evaluateAnimPose(anim, rest.coord, rest.scale, ts, frameNow);
+              el.style.willChange = 'transform';
+              el.style.transform = formatCssPose(pose.coord, pose.relScale);
             } else {
-              el.setAttribute('transform', `translate(${rest.coord.x.toFixed(2)}, ${rest.coord.y.toFixed(2)})`);
+              clearTokenCssTransform(el);
             }
           }
         }
@@ -481,7 +498,6 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
             anim,
             restCoord,
             baseScale,
-            gameState.config.playerCount,
             tileSize,
             now,
           );
@@ -559,7 +575,11 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
                   }
                 : undefined
             }
-            style={{ cursor: item.isInteractive ? 'pointer' : 'default' }}
+            style={{
+              cursor: item.isInteractive ? 'pointer' : 'default',
+              transformBox: 'fill-box',
+              transformOrigin: '50% 62%',
+            }}
             data-testid={`token-${item.player.id}-${item.tokenId}`}
             data-legal={item.isLegal ? 'true' : 'false'}
           >
@@ -699,4 +719,4 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
       })}
     </g>
   );
-};
+});

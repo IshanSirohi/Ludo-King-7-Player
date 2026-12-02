@@ -271,6 +271,17 @@ export interface LeaderboardEntry {
   wins: number;
   gamesPlayed: number;
   coins: number;
+  online?: boolean;
+}
+
+export interface RoomInvitePayload {
+  roomCode: string;
+  inviterId: string;
+  inviterName: string;
+  inviterAvatar: string;
+  mode: GameMode;
+  playerCount: PlayerCount;
+  createdAt: number;
 }
 
 export interface VoiceParticipant {
@@ -305,7 +316,7 @@ export interface ChatMessage {
   timestamp: number;
 }
 
-export type SocketAck<T = Record<string, never>> =
+export type SocketAck<T = object> =
   | ({ ok: true } & T)
   | { ok: false; error: string };
 
@@ -333,6 +344,10 @@ export interface ClientToServerEvents {
   'room:start': (
     payload: { roomCode: string },
     ack?: (res: SocketAck<{ gameState: GameState }>) => void,
+  ) => void;
+  'room:invite': (
+    payload: { roomCode: string; targetUserId: string },
+    ack?: (res: SocketAck) => void,
   ) => void;
 
   'queue:join': (payload: {
@@ -378,6 +393,7 @@ export interface ServerToClientEvents {
   'room:state': (room: RoomState) => void;
   'room:error': (payload: { message: string }) => void;
   'room:closed': (payload: { roomCode: string; reason: string }) => void;
+  'room:invited': (invite: RoomInvitePayload) => void;
 
   'queue:status': (status: QueueStatus) => void;
   'queue:matched': (payload: {

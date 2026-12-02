@@ -213,6 +213,9 @@ export class GameSession {
     if (!player) return false;
     player.autoMove = Boolean(autoMove);
     this.io.to(this.roomCode).emit('game:state', this.getState());
+    if (player.autoMove) {
+      this.scheduleAutoMoveIfEligible();
+    }
     return true;
   }
 
@@ -375,23 +378,42 @@ export class GameSession {
       return;
     }
 
-    if (activeMover.autoMove && hasSingleDistinctLegalMove(this.state)) {
-      const expectedSeq = this.state.turnSeq;
-      const singleToken = getDistinctLegalMoves(this.state)[0];
-      this.actionTimer = setTimeout(() => {
-        if (
-          this.destroyed ||
-          this.state.status !== 'playing' ||
-          this.state.phase !== 'moving' ||
-          this.state.turnSeq !== expectedSeq
-        ) {
-          return;
-        }
-        this.executeMove(singleToken);
-      }, this.autoMoveDelayMs);
-    }
-
+    this.scheduleAutoMoveIfEligible();
     this.scheduleTurnDeadline();
+  }
+
+  private scheduleAutoMoveIfEligible(): void {
+    if (this.destroyed || this.state.status !== 'playing' || this.state.phase !== 'moving') return;
+    const activeMover = this.state.players[this.state.currentTurnIndex];
+    const activeRoller = this.state.players[this.state.activeRollerIndex];
+    if (!activeMover || activeMover.isBot) return;
+    const allyRollingEnabled = Boolean(
+      activeRoller &&
+        activeRoller.teamId !== undefined &&
+        activeRoller.teamId === activeMover.teamId &&
+        activeRoller.finishRank !== null &&
+        activeRoller.autoMove,
+    );
+    if ((!activeMover.autoMove && !allyRollingEnabled) || !hasSingleDistinctLegalMove(this.state)) {
+      return;
+    }
+    const expectedSeq = this.state.turnSeq;
+    const singleToken = getDistinctLegalMoves(this.state)[0];
+    if (singleToken === undefined) return;
+    if (this.actionTimer) {
+      clearTimeout(this.actionTimer);
+    }
+    this.actionTimer = setTimeout(() => {
+      if (
+        this.destroyed ||
+        this.state.status !== 'playing' ||
+        this.state.phase !== 'moving' ||
+        this.state.turnSeq !== expectedSeq
+      ) {
+        return;
+      }
+      this.executeMove(singleToken);
+    }, this.autoMoveDelayMs);
   }
 
   private executeMove(tokenId: number): void {

@@ -322,6 +322,8 @@ export function App() {
           onKickPlayer={game.kickRoomPlayer}
           onStartMatch={game.startRoomMatch}
           onSendChat={game.sendChat}
+          onFetchFriends={profile.fetchFriends}
+          onInviteFriend={game.inviteFriendToRoom}
           onUiClick={sound.playUiClick}
         />
       ) : (
@@ -410,6 +412,7 @@ export function App() {
             onFetchLeaderboard={profile.fetchLeaderboard}
             onFetchMatchHistory={profile.fetchMatchHistory}
             onFetchFriends={profile.fetchFriends}
+            onSearchPlayers={profile.searchPlayers}
             onAddFriend={profile.addFriend}
             onOpenAuth={() => setAuthOpen(true)}
             onUiClick={sound.playUiClick}
@@ -459,6 +462,59 @@ export function App() {
           </button>
         </div>
       )}
+
+      {/* Room Invite Toast / Banner (visible outside the invited room) */}
+      {(() => {
+        const currentRoom = game.roomState?.code ?? game.gameState?.roomCode;
+        const invite = game.pendingInvites.find((inv) => inv.roomCode !== currentRoom);
+        if (!invite || inMatch) return null;
+        return (
+          <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[65] w-[92vw] max-w-md rounded-2xl bg-slate-950/95 border-2 border-emerald-400 px-3.5 py-3 shadow-2xl flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="text-2xl shrink-0">{formatAvatarDisplay(invite.inviterAvatar)}</span>
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-white truncate">
+                  {invite.inviterName} invited you to play!
+                </div>
+                <div className="text-[11px] font-bold text-emerald-300 uppercase">
+                  {invite.mode} • {invite.playerCount}P • Room {invite.roomCode}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  sound.playUiClick();
+                  game.dismissInvite(invite.roomCode);
+                  if (game.queueStatus) game.leaveQueue();
+                  if (game.roomState) game.leaveRoom();
+                  setActiveNav('home');
+                  setActiveModeModal(null);
+                  const res = await game.joinRoom(invite.roomCode, playerIdentity);
+                  if (!res.ok) {
+                    setJoinPrefillCode(invite.roomCode);
+                    setActiveModeModal('friends');
+                  }
+                }}
+                className="btn-3d btn-3d-emerald rounded-xl px-3 py-1.5 text-xs font-black cursor-pointer"
+              >
+                Join
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  sound.playUiClick();
+                  game.dismissInvite(invite.roomCode);
+                }}
+                className="rounded-xl bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-xs font-bold text-slate-200 cursor-pointer"
+              >
+                Ignore
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       <SettingsModal
         open={settingsOpen}

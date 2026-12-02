@@ -139,6 +139,38 @@ export class RoomManager {
     return session ? session.isMember(socketId, playerId) : false;
   }
 
+  getInviteContext(
+    socketId: string,
+    rawRoomCode: string,
+  ):
+    | {
+        ok: true;
+        roomCode: string;
+        mode: GameMode;
+        playerCount: PlayerCount;
+        memberIds: Set<string>;
+        inviter: { id: string; name: string; avatar: string };
+      }
+    | { ok: false; error: string } {
+    const code = normalizeRoomCode(rawRoomCode);
+    const room = this.rooms.get(code);
+    if (!room) return { ok: false, error: 'Room not found' };
+    if (room.status !== 'waiting') return { ok: false, error: 'Match has already started' };
+    const caller = room.players.find((p) => p.socketId === socketId);
+    if (!caller) return { ok: false, error: 'You are not in this room' };
+    if (room.players.length >= room.config.playerCount) {
+      return { ok: false, error: 'Room is already full' };
+    }
+    return {
+      ok: true,
+      roomCode: room.code,
+      mode: room.config.mode,
+      playerCount: room.config.playerCount,
+      memberIds: new Set(room.players.map((p) => p.id)),
+      inviter: { id: caller.id, name: caller.name, avatar: caller.avatar },
+    };
+  }
+
   getRoomForSocket(socketId: string): string | undefined {
     return this.socketToRoom.get(socketId);
   }
