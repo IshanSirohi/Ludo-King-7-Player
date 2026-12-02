@@ -355,6 +355,8 @@ describe('GameSession authoritative rules & Socket.IO trust boundary', () => {
     privSession.handleResign('sp2');
     await wait(30);
     expect((await store.getUserById(p1.id))?.coins).toBe(5000);
+    // Resigner loses server-enforced LEAVE_PENALTY_COINS (100)
+    expect((await store.getUserById(p2.id))?.coins).toBe(4900);
     privSession.destroy();
 
     const pubSession = new GameSession({

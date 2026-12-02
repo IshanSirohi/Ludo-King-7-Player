@@ -38,6 +38,16 @@ function isValidIceCandidate(ice: unknown): ice is IceCandidatePayload {
     return false;
   }
   if (
+    candidate.sdpMLineIndex !== undefined &&
+    candidate.sdpMLineIndex !== null &&
+    (typeof candidate.sdpMLineIndex !== 'number' ||
+      !Number.isInteger(candidate.sdpMLineIndex) ||
+      candidate.sdpMLineIndex < 0 ||
+      candidate.sdpMLineIndex > 64)
+  ) {
+    return false;
+  }
+  if (
     candidate.usernameFragment !== undefined &&
     candidate.usernameFragment !== null &&
     (typeof candidate.usernameFragment !== 'string' || candidate.usernameFragment.length > 256)

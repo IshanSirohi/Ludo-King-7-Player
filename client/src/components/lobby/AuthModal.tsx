@@ -141,6 +141,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     required
                     minLength={2}
                     maxLength={24}
+                    autoComplete="username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     className="w-full rounded-xl bg-slate-950/70 border border-white/20 px-3 py-2.5 text-sm font-bold text-white focus:outline-none focus:border-amber-300"
@@ -183,6 +184,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <input
                 type="email"
                 required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="king@ludo.royal"
@@ -196,6 +198,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 type="password"
                 required
                 minLength={6}
+                autoComplete={tab === 'login' ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"

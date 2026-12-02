@@ -135,6 +135,9 @@ export async function createLudoServer(options?: {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
   app.use(cors(corsOptions));
@@ -161,6 +164,7 @@ export async function createLudoServer(options?: {
   const chatLimiter = new SlidingWindowLimiter(8, 5_000);
   const voiceLimiter = new SlidingWindowLimiter(60, 5_000);
   const roomLimiter = new SlidingWindowLimiter(10, 60_000);
+  const roomIpLimiter = new SlidingWindowLimiter(15, 60_000);
 
   app.use('/api', createApiRouter({ store, jwtSecret }));
 
@@ -200,6 +204,20 @@ export async function createLudoServer(options?: {
   };
 
   io.on('connection', (socket) => {
+    const socketEventLimiter = new SlidingWindowLimiter(35, 5_000);
+    socket.use(([event], next) => {
+      // High-rate WebRTC trickle ICE / mute events are bounded by voiceLimiter below
+      if (typeof event === 'string' && event.startsWith('voice:')) {
+        next();
+        return;
+      }
+      if (!socketEventLimiter.consume(socket.id).allowed) {
+        next(new Error('Rate limit exceeded'));
+        return;
+      }
+      next();
+    });
+
     const forcePlayerIdentity = (rawPlayer: unknown): PlayerIdentityPayload => {
       const p = isRecord(rawPlayer) ? rawPlayer : {};
       return {
@@ -212,7 +230,11 @@ export async function createLudoServer(options?: {
 
     socket.on('room:create', (payload, ack) => {
       try {
-        if (!roomLimiter.consume(socket.data.userId || socket.id).allowed) {
+        const ipKey = socket.handshake.address || 'unknown';
+        if (
+          !roomLimiter.consume(socket.data.userId || socket.id).allowed ||
+          !roomIpLimiter.consume(ipKey).allowed
+        ) {
           const error = 'Too many rooms created recently, please wait a moment';
           socket.emit('room:error', { message: error });
           if (typeof ack === 'function') ack({ ok: false, error });
@@ -527,6 +549,7 @@ export async function createLudoServer(options?: {
       chatLimiter.clear();
       voiceLimiter.clear();
       roomLimiter.clear();
+      roomIpLimiter.clear();
       await new Promise<void>((resolve) => io.close(() => resolve()));
       if (httpServer.listening) {
         await new Promise<void>((resolve) => httpServer.close(() => resolve()));

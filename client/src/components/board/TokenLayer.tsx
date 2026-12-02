@@ -4,6 +4,7 @@ import {
   getTokenCoordinates,
   type GameState,
   type Player,
+  type PlayerCount,
   type Point,
 } from '@ludo/shared';
 import { soundEngine } from '../../audio/soundEngine';
@@ -87,6 +88,70 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3);
 }
 
+function evaluateAnimPose(
+  anim: TokenAnim,
+  restCoord: Point,
+  restScale: number,
+  playerCount: PlayerCount,
+  tileSize: number,
+  frameNow: number,
+): { coord: Point; relScale: number } {
+  if (anim.kind === 'forward') {
+    const totalSteps = anim.waypoints.length - 1;
+    const elapsed = Math.max(0, frameNow - anim.startTime);
+    const rawStep = Math.min(totalSteps - 0.0001, elapsed / anim.stepMs);
+    const stepIdx = Math.floor(rawStep);
+    const u = rawStep - stepIdx;
+    const fromP = anim.waypoints[stepIdx];
+    const toP = anim.waypoints[stepIdx + 1];
+
+    const p0 = getTokenCoordinates(
+      playerCount,
+      anim.armIndex,
+      fromP,
+      fromP < 0 ? anim.fromYardSlot : 0,
+      1,
+      tileSize,
+    );
+    const p1 =
+      stepIdx === totalSteps - 1
+        ? restCoord
+        : getTokenCoordinates(playerCount, anim.armIndex, toP, 0, 1, tileSize);
+
+    const parabola = 4 * u * (1 - u);
+    const hopHeight = tileSize * 0.44 * parabola;
+    const apexScale = lerp(fromP < 0 ? getYardPawnScale(playerCount) : 1, restScale, u);
+    const scale = apexScale * (1 + 0.26 * parabola);
+    return {
+      coord: {
+        x: lerp(p0.x, p1.x, u),
+        y: lerp(p0.y, p1.y, u) - hopHeight,
+      },
+      relScale: restScale > 0 ? scale / restScale : 1,
+    };
+  }
+
+  const elapsed = frameNow - anim.startTime;
+  const fromPt = getTokenCoordinates(playerCount, anim.armIndex, anim.fromProgress, 0, 1, tileSize);
+  if (elapsed < anim.delayMs) {
+    return {
+      coord: fromPt,
+      relScale: restScale > 0 ? 1 / restScale : 1,
+    };
+  }
+  const u = Math.min(1, (elapsed - anim.delayMs) / anim.durationMs);
+  const eased = easeOutCubic(u);
+  const arc = Math.sin(Math.PI * u) * tileSize * 0.52;
+  const scale = lerp(1, restScale, eased) * (1 + 0.14 * Math.sin(Math.PI * u));
+  return {
+    coord: {
+      x: lerp(fromPt.x, restCoord.x, eased),
+      y: lerp(fromPt.y, restCoord.y, eased) - arc,
+    },
+    relScale: restScale > 0 ? scale / restScale : 1,
+  };
+}
+
 export const TokenLayer: React.FC<TokenLayerProps> = ({
   gameState,
   tileSize,
@@ -99,6 +164,8 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
   idPrefix,
 }) => {
   const animMapRef = useRef<Map<string, TokenAnim>>(new Map());
+  const tokenGroupRefs = useRef<Map<string, SVGGElement>>(new Map());
+  const tokenRestRef = useRef<Map<string, { coord: Point; scale: number }>>(new Map());
   const prevSnapshotRef = useRef<{
     roomCode: string;
     turnSeq: number;
@@ -219,6 +286,9 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
     if (animMapRef.current.size > 0 && rafRef.current === null) {
       const loop = (frameNow: number) => {
         let activeCount = 0;
+        let finishedAny = false;
+        const { playerCount, tileSize: ts } = trackMetaRef.current;
+
         for (const [key, anim] of animMapRef.current.entries()) {
           if (anim.kind === 'forward') {
             const totalSteps = anim.waypoints.length - 1;
@@ -236,6 +306,7 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
 
             if (elapsed >= totalSteps * anim.stepMs) {
               animMapRef.current.delete(key);
+              finishedAny = true;
             } else {
               activeCount++;
             }
@@ -243,7 +314,6 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
             const elapsed = frameNow - anim.startTime;
             if (elapsed >= anim.delayMs && !anim.impactFired) {
               anim.impactFired = true;
-              const { playerCount, tileSize: ts } = trackMetaRef.current;
               const impactPos = getTokenCoordinates(
                 playerCount,
                 anim.armIndex,
@@ -263,17 +333,35 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
             }
             if (elapsed >= anim.delayMs + anim.durationMs) {
               animMapRef.current.delete(key);
+              finishedAny = true;
             } else {
               activeCount++;
             }
           }
+
+          // Mutate only active moving pawn DOM transform directly (zero 60fps React re-renders)
+          const el = tokenGroupRefs.current.get(key);
+          const rest = tokenRestRef.current.get(key);
+          if (el && rest) {
+            if (animMapRef.current.has(key)) {
+              const pose = evaluateAnimPose(anim, rest.coord, rest.scale, playerCount, ts, frameNow);
+              el.setAttribute(
+                'transform',
+                `translate(${pose.coord.x.toFixed(2)}, ${pose.coord.y.toFixed(2)}) scale(${pose.relScale.toFixed(3)})`,
+              );
+            } else {
+              el.setAttribute('transform', `translate(${rest.coord.x.toFixed(2)}, ${rest.coord.y.toFixed(2)})`);
+            }
+          }
         }
 
-        setAnimTick((n) => (n + 1) % 1_000_000);
         if (activeCount > 0) {
           rafRef.current = requestAnimationFrame(loop);
         } else {
           rafRef.current = null;
+          if (finishedAny) {
+            setAnimTick((n) => (n + 1) % 1_000_000);
+          }
         }
       };
 
@@ -351,12 +439,14 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
       x: number;
       y: number;
       scale: number;
+      relScale: number;
       liftProgress: number;
       stackCountBadge: number | null;
       zRank: number;
     }> = [];
 
     const now = performance.now();
+    const nextRest = new Map<string, { coord: Point; scale: number }>();
 
     for (const list of groups.values()) {
       // Non-legal tokens paint first; legal tokens paint on top
@@ -372,7 +462,7 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
         const anim = animMapRef.current.get(key);
         const baseScale = getStackScale(stackCount, entry.progress, gameState.config.playerCount);
 
-        let coord: Point = getTokenCoordinates(
+        const restCoord: Point = getTokenCoordinates(
           gameState.config.playerCount,
           entry.player.armIndex,
           entry.progress,
@@ -380,64 +470,23 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
           entry.progress < 0 ? 1 : stackCount,
           tileSize,
         );
-        let scale = baseScale;
-        let liftProgress = 0;
+        nextRest.set(key, { coord: restCoord, scale: baseScale });
 
-        if (anim?.kind === 'forward') {
-          const totalSteps = anim.waypoints.length - 1;
-          const elapsed = Math.max(0, now - anim.startTime);
-          const rawStep = Math.min(totalSteps - 0.0001, elapsed / anim.stepMs);
-          const stepIdx = Math.floor(rawStep);
-          const u = rawStep - stepIdx;
-          const fromP = anim.waypoints[stepIdx];
-          const toP = anim.waypoints[stepIdx + 1];
+        let coord = restCoord;
+        let relScale = 1;
+        const liftProgress = 0;
 
-          const p0 = getTokenCoordinates(
+        if (anim) {
+          const pose = evaluateAnimPose(
+            anim,
+            restCoord,
+            baseScale,
             gameState.config.playerCount,
-            anim.armIndex,
-            fromP,
-            fromP < 0 ? anim.fromYardSlot : 0,
-            1,
             tileSize,
+            now,
           );
-          const p1 =
-            stepIdx === totalSteps - 1
-              ? coord
-              : getTokenCoordinates(gameState.config.playerCount, anim.armIndex, toP, 0, 1, tileSize);
-
-          const parabola = 4 * u * (1 - u);
-          const hopHeight = tileSize * 0.44 * parabola;
-          coord = {
-            x: lerp(p0.x, p1.x, u),
-            y: lerp(p0.y, p1.y, u) - hopHeight,
-          };
-          const apexScale = lerp(fromP < 0 ? getYardPawnScale(gameState.config.playerCount) : 1, baseScale, u);
-          scale = apexScale * (1 + 0.26 * parabola);
-          liftProgress = parabola;
-        } else if (anim?.kind === 'capture') {
-          const elapsed = now - anim.startTime;
-          const fromPt = getTokenCoordinates(
-            gameState.config.playerCount,
-            anim.armIndex,
-            anim.fromProgress,
-            0,
-            1,
-            tileSize,
-          );
-          if (elapsed < anim.delayMs) {
-            coord = fromPt;
-            scale = 1;
-          } else {
-            const u = Math.min(1, (elapsed - anim.delayMs) / anim.durationMs);
-            const eased = easeOutCubic(u);
-            const arc = Math.sin(Math.PI * u) * tileSize * 0.52;
-            coord = {
-              x: lerp(fromPt.x, coord.x, eased),
-              y: lerp(fromPt.y, coord.y, eased) - arc,
-            };
-            scale = lerp(1, baseScale, eased) * (1 + 0.14 * Math.sin(Math.PI * u));
-            liftProgress = Math.sin(Math.PI * u);
-          }
+          coord = pose.coord;
+          relScale = pose.relScale;
         }
 
         const legalCount = entry.isLegal ? legalProgressStats.counts.get(entry.progress) ?? 1 : 0;
@@ -456,7 +505,8 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
           isInteractive: entry.isLegal && isLocalInteractiveTurn && !isAnimating,
           x: coord.x,
           y: coord.y,
-          scale,
+          scale: baseScale,
+          relScale,
           liftProgress,
           stackCountBadge: isTopLegal ? legalCount : null,
           zRank: isAnimating ? 3 : entry.isLegal ? 2 : 1,
@@ -464,6 +514,7 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
       });
     }
 
+    tokenRestRef.current = nextRest;
     items.sort((a, b) => a.zRank - b.zRank || a.y - b.y);
     return items;
   }, [
@@ -491,7 +542,15 @@ export const TokenLayer: React.FC<TokenLayerProps> = ({
         return (
           <g
             key={item.key}
-            transform={`translate(${item.x.toFixed(2)}, ${item.y.toFixed(2)})`}
+            ref={(el) => {
+              if (el) tokenGroupRefs.current.set(item.key, el);
+              else tokenGroupRefs.current.delete(item.key);
+            }}
+            transform={
+              item.relScale !== 1
+                ? `translate(${item.x.toFixed(2)}, ${item.y.toFixed(2)}) scale(${item.relScale.toFixed(3)})`
+                : `translate(${item.x.toFixed(2)}, ${item.y.toFixed(2)})`
+            }
             onClick={
               item.isInteractive && onSelectToken
                 ? (e) => {

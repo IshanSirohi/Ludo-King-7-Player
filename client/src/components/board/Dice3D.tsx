@@ -57,7 +57,7 @@ function clampFace(v: number | null | undefined): number {
   return Math.min(6, Math.max(1, Math.round(v)));
 }
 
-export const Dice3D: React.FC<Dice3DProps> = ({
+export const Dice3D: React.FC<Dice3DProps> = React.memo(({
   value,
   rolling = false,
   canRoll = false,
@@ -257,18 +257,18 @@ export const Dice3D: React.FC<Dice3DProps> = ({
             : 'inset 0 2px 6px rgba(0,0,0,0.35)',
         }}
       >
-        {/* Ground shadow with squash-and-stretch */}
+        {/* Ground shadow with squash-and-stretch (radial gradient avoids mobile GPU blur passes) */}
         <div
           key={`shadow-${bounceKey}`}
           className={bounceKey > 0 ? 'ludo-dice-shadow' : ''}
           style={{
             position: 'absolute',
             bottom: 4,
-            width: size * 0.78,
-            height: Math.max(6, size * 0.14),
+            width: size * 0.82,
+            height: Math.max(6, size * 0.16),
             borderRadius: '9999px',
-            background: 'rgba(0, 0, 0, 0.45)',
-            filter: 'blur(3px)',
+            background: 'radial-gradient(ellipse, rgba(0, 0, 0, 0.46) 0%, rgba(0, 0, 0, 0) 72%)',
+            willChange: 'transform, opacity',
           }}
         />
 
@@ -280,6 +280,7 @@ export const Dice3D: React.FC<Dice3DProps> = ({
             width: size,
             height: size,
             perspective: size * 4.5,
+            willChange: 'transform',
           }}
         >
           <div
@@ -289,6 +290,7 @@ export const Dice3D: React.FC<Dice3DProps> = ({
               position: 'relative',
               transformStyle: 'preserve-3d',
               transform: `rotateX(${rot.x}deg) rotateY(${rot.y}deg)`,
+              willChange: 'transform',
               transition: rolling
                 ? 'transform 180ms linear'
                 : 'transform 430ms cubic-bezier(0.22, 1, 0.36, 1)',
@@ -305,4 +307,4 @@ export const Dice3D: React.FC<Dice3DProps> = ({
       </button>
     </div>
   );
-};
+});

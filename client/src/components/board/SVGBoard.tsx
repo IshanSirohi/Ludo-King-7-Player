@@ -71,101 +71,27 @@ function getArmBackingRect(
   return [pt(r0, -hw), pt(r1, -hw), pt(r1, hw), pt(r0, hw)];
 }
 
-export const SVGBoard: React.FC<SVGBoardProps> = ({
-  gameState,
-  theme: themeProp,
-  colorblindMode = false,
-  localPlayerId,
-  onSelectToken,
-  onTokenHop,
-  tileSize = 40,
-  className = '',
-  muteBoardSfx = false,
+interface BoardStaticSurfaceProps {
+  geometry: ReturnType<typeof getBoardGeometry>;
+  theme: ReturnType<typeof getThemeConfig>;
+  armColors: Map<number, { spec: ReturnType<typeof getPlayerColor>; active: boolean }>;
+  quickLockedArms: ReadonlySet<number>;
+  nGonHullPoints: string | null;
+  colorblindMode: boolean;
+  tileSize: number;
+  idPrefix: string;
+}
+
+const BoardStaticSurface: React.FC<BoardStaticSurfaceProps> = React.memo(({
+  geometry,
+  theme,
+  armColors,
+  quickLockedArms,
+  nGonHullPoints,
+  colorblindMode,
+  tileSize,
+  idPrefix,
 }) => {
-  const rawId = useId();
-  const idPrefix = useMemo(() => `lb-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [rawId]);
-  const theme = useMemo(() => getThemeConfig(themeProp ?? gameState.config.theme), [themeProp, gameState.config.theme]);
-  const geometry = useMemo(
-    () => getBoardGeometry(gameState.config.playerCount, tileSize),
-    [gameState.config.playerCount, tileSize],
-  );
-
-  const [bursts, setBursts] = useState<CaptureBurst[]>([]);
-  const [shaking, setShaking] = useState(false);
-  const shakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const burstTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
-
-  useEffect(() => {
-    const timers = burstTimersRef.current;
-    return () => {
-      if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current);
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
-    };
-  }, []);
-
-  const handleCaptureImpact = useCallback((burst: CaptureBurst) => {
-    setBursts((prev) => [...prev, burst]);
-    setShaking(false);
-    requestAnimationFrame(() => setShaking(true));
-    if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current);
-    shakeTimerRef.current = setTimeout(() => setShaking(false), 360);
-    const burstTimer = setTimeout(() => {
-      burstTimersRef.current.delete(burstTimer);
-      setBursts((prev) => prev.filter((b) => b.id !== burst.id));
-    }, 620);
-    burstTimersRef.current.add(burstTimer);
-  }, []);
-
-  // Map every board arm (0..armCount-1) to its occupying player + distinct palette color
-  const { armColors, armPlayers } = useMemo(() => {
-    const colorMap = new Map<number, { spec: ReturnType<typeof getPlayerColor>; active: boolean }>();
-    const playerMap = new Map<number, GameState['players'][number]>();
-    const usedColors = new Set<ColorIndex>();
-
-    for (const p of gameState.players) {
-      usedColors.add(p.color);
-      playerMap.set(p.armIndex, p);
-      colorMap.set(p.armIndex, { spec: getPlayerColor(p.color), active: true });
-    }
-
-    for (let k = 0; k < geometry.armCount; k++) {
-      if (!colorMap.has(k)) {
-        const fallback =
-          ([0, 1, 2, 3, 4, 5, 6] as ColorIndex[]).find((c) => !usedColors.has(c)) ??
-          ((k % 7) as ColorIndex);
-        usedColors.add(fallback);
-        colorMap.set(k, { spec: getPlayerColor(fallback), active: false });
-      }
-    }
-
-    return { armColors: colorMap, armPlayers: playerMap };
-  }, [gameState.players, geometry.armCount]);
-
-  // Expand viewBox cleanly to fit metallic gold & wooden frame + hop headroom with zero clipping
-  const framePad = tileSize * 0.72;
-  const fullViewBox = useMemo(() => {
-    const minX = geometry.viewBox.minX - framePad;
-    const minY = geometry.viewBox.minY - framePad;
-    const width = geometry.viewBox.width + framePad * 2;
-    const height = geometry.viewBox.height + framePad * 2;
-    return `${minX.toFixed(2)} ${minY.toFixed(2)} ${width.toFixed(2)} ${height.toFixed(2)}`;
-  }, [geometry.viewBox, framePad]);
-
-  // Outer frame hull for N in {5,6,7}; for N=4 we use exact classic square frame
-  const nGonHullPoints = useMemo(() => {
-    if (geometry.armCount === 4) return null;
-    const pts: Point[] = [];
-    for (let k = 0; k < geometry.armCount; k++) {
-      const rect = getArmBackingRect(k, geometry.armCount, geometry.apothem, tileSize);
-      pts.push(rect[1], rect[2]);
-    }
-    for (const yard of geometry.yards) {
-      pts.push(...yard.polygon);
-    }
-    return pointsToSvgPoints(computeConvexHull(pts));
-  }, [geometry, tileSize]);
-
   const squareBoardSpan = 15 * tileSize;
   const squareHalf = squareBoardSpan / 2;
 
@@ -192,13 +118,9 @@ export const SVGBoard: React.FC<SVGBoardProps> = ({
     }
 
     const isQuickEntranceLock =
-      gameState.config.mode === 'quick' &&
       tile.homeColumnForArm !== null &&
       tile.r === 4 &&
-      (() => {
-        const owner = armPlayers.get(tile.homeColumnForArm);
-        return Boolean(owner && !owner.hasCaptured);
-      })();
+      quickLockedArms.has(tile.homeColumnForArm);
 
     const homeEntryEntry = tile.homeEntryForArm !== null ? armColors.get(tile.homeEntryForArm) : undefined;
 
@@ -287,7 +209,6 @@ export const SVGBoard: React.FC<SVGBoardProps> = ({
     const active = armEntry?.active ?? false;
     const fill = active ? `url(#${idPrefix}-yard-grad-${yard.armIndex})` : spec.mutedFill;
 
-    // Proportional spawn slot radius guaranteed non-overlapping even on 7P boards
     const spawnDist =
       geometry.armCount === 4
         ? tileSize * 0.9
@@ -347,7 +268,6 @@ export const SVGBoard: React.FC<SVGBoardProps> = ({
           />
         )}
 
-        {/* Colorblind mode geometric badge in the yard center */}
         {colorblindMode && active && (
           <g transform={`rotate(${geometry.armCount === 4 ? 0 : angleDeg.toFixed(1)} ${yard.center.x.toFixed(2)} ${yard.center.y.toFixed(2)})`}>
             <ColorblindGlyph
@@ -398,6 +318,277 @@ export const SVGBoard: React.FC<SVGBoardProps> = ({
       </g>
     );
   };
+
+  return (
+    <>
+      <defs>
+        <linearGradient id={`${idPrefix}-outer-frame`} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor={theme.outerFrameStops[0]} />
+          <stop offset="50%" stopColor={theme.outerFrameStops[1]} />
+          <stop offset="100%" stopColor={theme.outerFrameStops[2]} />
+        </linearGradient>
+
+        <linearGradient id={`${idPrefix}-gold-rim`} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor={theme.goldRimStops[0]} />
+          <stop offset="32%" stopColor={theme.goldRimStops[1]} />
+          <stop offset="72%" stopColor={theme.goldRimStops[2]} />
+          <stop offset="100%" stopColor={theme.goldRimStops[3]} />
+        </linearGradient>
+
+        {Array.from({ length: geometry.armCount }, (_, k) => {
+          const entry = armColors.get(k);
+          const spec = entry?.spec ?? getPlayerColor(0);
+          return (
+            <React.Fragment key={`defs-arm-${k}`}>
+              <linearGradient id={`${idPrefix}-yard-grad-${k}`} x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor={spec.highlight} />
+                <stop offset="55%" stopColor={spec.primary} />
+                <stop offset="100%" stopColor={spec.rim} />
+              </linearGradient>
+              <linearGradient id={`${idPrefix}-home-grad-${k}`} x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor={spec.highlight} />
+                <stop offset="52%" stopColor={spec.primary} />
+                <stop offset="100%" stopColor={spec.dark} />
+              </linearGradient>
+            </React.Fragment>
+          );
+        })}
+
+        {([0, 1, 2, 3, 4, 5, 6] as ColorIndex[]).map((colorIdx) => {
+          const spec = getPlayerColor(colorIdx);
+          return (
+            <React.Fragment key={`defs-color-${colorIdx}`}>
+              <linearGradient id={`${idPrefix}-pawn-body-${colorIdx}`} x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor={spec.highlight} />
+                <stop offset="48%" stopColor={spec.primary} />
+                <stop offset="100%" stopColor={spec.dark} />
+              </linearGradient>
+              <radialGradient id={`${idPrefix}-pawn-head-${colorIdx}`} cx="35%" cy="30%" r="68%">
+                <stop offset="0%" stopColor="#FFFFFF" stopOpacity={0.55} />
+                <stop offset="28%" stopColor={spec.highlight} />
+                <stop offset="70%" stopColor={spec.primary} />
+                <stop offset="100%" stopColor={spec.dark} />
+              </radialGradient>
+            </React.Fragment>
+          );
+        })}
+      </defs>
+
+      {geometry.armCount === 4 ? (
+        <g>
+          <rect
+            x={-squareHalf - tileSize * 0.56}
+            y={-squareHalf - tileSize * 0.56}
+            width={squareBoardSpan + tileSize * 1.12}
+            height={squareBoardSpan + tileSize * 1.12}
+            rx={tileSize * 0.72}
+            fill={`url(#${idPrefix}-gold-rim)`}
+            stroke={theme.goldRimStroke}
+            strokeWidth={2}
+          />
+          <rect
+            x={-squareHalf - tileSize * 0.4}
+            y={-squareHalf - tileSize * 0.4}
+            width={squareBoardSpan + tileSize * 0.8}
+            height={squareBoardSpan + tileSize * 0.8}
+            rx={tileSize * 0.58}
+            fill={`url(#${idPrefix}-outer-frame)`}
+            stroke={theme.outerFrameStroke}
+            strokeWidth={1.6}
+          />
+          <rect
+            x={-squareHalf - tileSize * 0.14}
+            y={-squareHalf - tileSize * 0.14}
+            width={squareBoardSpan + tileSize * 0.28}
+            height={squareBoardSpan + tileSize * 0.28}
+            rx={tileSize * 0.36}
+            fill={theme.boardBedFill}
+            stroke={`url(#${idPrefix}-gold-rim)`}
+            strokeWidth={tileSize * 0.12}
+          />
+        </g>
+      ) : (
+        nGonHullPoints && (
+          <g>
+            <polygon
+              points={nGonHullPoints}
+              fill={`url(#${idPrefix}-gold-rim)`}
+              stroke={`url(#${idPrefix}-gold-rim)`}
+              strokeWidth={tileSize * 1.12}
+              strokeLinejoin="round"
+            />
+            <polygon
+              points={nGonHullPoints}
+              fill={`url(#${idPrefix}-outer-frame)`}
+              stroke={`url(#${idPrefix}-outer-frame)`}
+              strokeWidth={tileSize * 0.8}
+              strokeLinejoin="round"
+            />
+            <polygon
+              points={nGonHullPoints}
+              fill={theme.boardBedFill}
+              stroke={`url(#${idPrefix}-gold-rim)`}
+              strokeWidth={tileSize * 0.24}
+              strokeLinejoin="round"
+            />
+            <polygon
+              points={nGonHullPoints}
+              fill={theme.boardBedFill}
+              stroke={theme.boardBedStroke}
+              strokeWidth={1.5}
+              strokeLinejoin="round"
+            />
+          </g>
+        )
+      )}
+
+      {Array.from({ length: geometry.armCount }, (_, k) => (
+        <polygon
+          key={`arm-back-${k}`}
+          points={pointsToSvgPoints(getArmBackingRect(k, geometry.armCount, geometry.apothem, tileSize))}
+          fill={theme.boardBedFill}
+          stroke={theme.boardBedStroke}
+          strokeWidth={1.2}
+          strokeLinejoin="round"
+        />
+      ))}
+
+      {geometry.yards.map(renderYard)}
+      {geometry.outerTrackTiles.map(renderTile)}
+      {geometry.homeColumnTiles.map(renderTile)}
+
+      <HomeCenter
+        triangles={geometry.homeTriangles}
+        apothem={geometry.apothem}
+        tileSize={tileSize}
+        theme={theme}
+        armColors={armColors}
+        colorblindMode={colorblindMode}
+        idPrefix={idPrefix}
+      />
+    </>
+  );
+});
+
+export const SVGBoard: React.FC<SVGBoardProps> = ({
+  gameState,
+  theme: themeProp,
+  colorblindMode = false,
+  localPlayerId,
+  onSelectToken,
+  onTokenHop,
+  tileSize = 40,
+  className = '',
+  muteBoardSfx = false,
+}) => {
+  const rawId = useId();
+  const idPrefix = useMemo(() => `lb-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [rawId]);
+  const theme = useMemo(() => getThemeConfig(themeProp ?? gameState.config.theme), [themeProp, gameState.config.theme]);
+  const geometry = useMemo(
+    () => getBoardGeometry(gameState.config.playerCount, tileSize),
+    [gameState.config.playerCount, tileSize],
+  );
+
+  const [bursts, setBursts] = useState<CaptureBurst[]>([]);
+  const [shaking, setShaking] = useState(false);
+  const shakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const burstTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  useEffect(() => {
+    const timers = burstTimersRef.current;
+    return () => {
+      if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current);
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  const handleCaptureImpact = useCallback((burst: CaptureBurst) => {
+    setBursts((prev) => [...prev, burst]);
+    setShaking(false);
+    requestAnimationFrame(() => setShaking(true));
+    if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current);
+    shakeTimerRef.current = setTimeout(() => setShaking(false), 360);
+    const burstTimer = setTimeout(() => {
+      burstTimersRef.current.delete(burstTimer);
+      setBursts((prev) => prev.filter((b) => b.id !== burst.id));
+    }, 620);
+    burstTimersRef.current.add(burstTimer);
+  }, []);
+
+  // Stabilize arm layout key so board geometry doesn't re-render on every dice roll or token hop
+  const armLayoutKey = gameState.players.map((p) => `${p.armIndex}:${p.color}`).join('|');
+  const quickLockedKey =
+    gameState.config.mode === 'quick'
+      ? gameState.players
+          .filter((p) => !p.hasCaptured)
+          .map((p) => p.armIndex)
+          .join(',')
+      : '';
+
+  const armColors = useMemo(() => {
+    const colorMap = new Map<number, { spec: ReturnType<typeof getPlayerColor>; active: boolean }>();
+    const usedColors = new Set<ColorIndex>();
+
+    if (armLayoutKey) {
+      for (const pair of armLayoutKey.split('|')) {
+        const [armStr, colStr] = pair.split(':');
+        const armIndex = Number(armStr);
+        const color = Number(colStr) as ColorIndex;
+        usedColors.add(color);
+        colorMap.set(armIndex, { spec: getPlayerColor(color), active: true });
+      }
+    }
+
+    for (let k = 0; k < geometry.armCount; k++) {
+      if (!colorMap.has(k)) {
+        const fallback =
+          ([0, 1, 2, 3, 4, 5, 6] as ColorIndex[]).find((c) => !usedColors.has(c)) ??
+          ((k % 7) as ColorIndex);
+        usedColors.add(fallback);
+        colorMap.set(k, { spec: getPlayerColor(fallback), active: false });
+      }
+    }
+
+    return colorMap;
+  }, [armLayoutKey, geometry.armCount]);
+
+  const quickLockedArms = useMemo(
+    () => new Set(quickLockedKey ? quickLockedKey.split(',').map(Number) : []),
+    [quickLockedKey],
+  );
+
+  const armPlayers = useMemo(() => {
+    const playerMap = new Map<number, GameState['players'][number]>();
+    for (const p of gameState.players) {
+      playerMap.set(p.armIndex, p);
+    }
+    return playerMap;
+  }, [gameState.players]);
+
+  // Expand viewBox cleanly to fit metallic gold & wooden frame + hop headroom with zero clipping
+  const framePad = tileSize * 0.72;
+  const fullViewBox = useMemo(() => {
+    const minX = geometry.viewBox.minX - framePad;
+    const minY = geometry.viewBox.minY - framePad;
+    const width = geometry.viewBox.width + framePad * 2;
+    const height = geometry.viewBox.height + framePad * 2;
+    return `${minX.toFixed(2)} ${minY.toFixed(2)} ${width.toFixed(2)} ${height.toFixed(2)}`;
+  }, [geometry.viewBox, framePad]);
+
+  // Outer frame hull for N in {5,6,7}; for N=4 we use exact classic square frame
+  const nGonHullPoints = useMemo(() => {
+    if (geometry.armCount === 4) return null;
+    const pts: Point[] = [];
+    for (let k = 0; k < geometry.armCount; k++) {
+      const rect = getArmBackingRect(k, geometry.armCount, geometry.apothem, tileSize);
+      pts.push(rect[1], rect[2]);
+    }
+    for (const yard of geometry.yards) {
+      pts.push(...yard.polygon);
+    }
+    return pointsToSvgPoints(computeConvexHull(pts));
+  }, [geometry, tileSize]);
 
   const renderYardRankBadge = (yard: YardGeometry) => {
     const player = armPlayers.get(yard.armIndex);
@@ -478,163 +669,19 @@ export const SVGBoard: React.FC<SVGBoardProps> = ({
     >
       <svg
         viewBox={fullViewBox}
-        className="w-full h-full max-w-full max-h-full select-none drop-shadow-[0_18px_36px_rgba(0,0,0,0.55)]"
+        className="w-full h-full max-w-full max-h-full select-none"
         role="img"
         aria-label={`Ludo ${gameState.config.playerCount}-player board`}
         data-testid="ludo-svg-board"
       >
-        <defs>
-          <linearGradient id={`${idPrefix}-outer-frame`} x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor={theme.outerFrameStops[0]} />
-            <stop offset="50%" stopColor={theme.outerFrameStops[1]} />
-            <stop offset="100%" stopColor={theme.outerFrameStops[2]} />
-          </linearGradient>
-
-          <linearGradient id={`${idPrefix}-gold-rim`} x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor={theme.goldRimStops[0]} />
-            <stop offset="32%" stopColor={theme.goldRimStops[1]} />
-            <stop offset="72%" stopColor={theme.goldRimStops[2]} />
-            <stop offset="100%" stopColor={theme.goldRimStops[3]} />
-          </linearGradient>
-
-          {Array.from({ length: geometry.armCount }, (_, k) => {
-            const entry = armColors.get(k);
-            const spec = entry?.spec ?? getPlayerColor(0);
-            return (
-              <React.Fragment key={`defs-arm-${k}`}>
-                <linearGradient id={`${idPrefix}-yard-grad-${k}`} x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor={spec.highlight} />
-                  <stop offset="55%" stopColor={spec.primary} />
-                  <stop offset="100%" stopColor={spec.rim} />
-                </linearGradient>
-                <linearGradient id={`${idPrefix}-home-grad-${k}`} x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor={spec.highlight} />
-                  <stop offset="52%" stopColor={spec.primary} />
-                  <stop offset="100%" stopColor={spec.dark} />
-                </linearGradient>
-              </React.Fragment>
-            );
-          })}
-
-          {([0, 1, 2, 3, 4, 5, 6] as ColorIndex[]).map((colorIdx) => {
-            const spec = getPlayerColor(colorIdx);
-            return (
-              <React.Fragment key={`defs-color-${colorIdx}`}>
-                <linearGradient id={`${idPrefix}-pawn-body-${colorIdx}`} x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor={spec.highlight} />
-                  <stop offset="48%" stopColor={spec.primary} />
-                  <stop offset="100%" stopColor={spec.dark} />
-                </linearGradient>
-                <radialGradient id={`${idPrefix}-pawn-head-${colorIdx}`} cx="35%" cy="30%" r="68%">
-                  <stop offset="0%" stopColor="#FFFFFF" stopOpacity={0.55} />
-                  <stop offset="28%" stopColor={spec.highlight} />
-                  <stop offset="70%" stopColor={spec.primary} />
-                  <stop offset="100%" stopColor={spec.dark} />
-                </radialGradient>
-              </React.Fragment>
-            );
-          })}
-        </defs>
-
-        {/* Outer Beveled Metallic Gold + Wooden/Royal Frame */}
-        {geometry.armCount === 4 ? (
-          <g>
-            {/* Outer gold chrome bevel */}
-            <rect
-              x={-squareHalf - tileSize * 0.56}
-              y={-squareHalf - tileSize * 0.56}
-              width={squareBoardSpan + tileSize * 1.12}
-              height={squareBoardSpan + tileSize * 1.12}
-              rx={tileSize * 0.72}
-              fill={`url(#${idPrefix}-gold-rim)`}
-              stroke={theme.goldRimStroke}
-              strokeWidth={2}
-            />
-            {/* Royal wood/obsidian body frame */}
-            <rect
-              x={-squareHalf - tileSize * 0.4}
-              y={-squareHalf - tileSize * 0.4}
-              width={squareBoardSpan + tileSize * 0.8}
-              height={squareBoardSpan + tileSize * 0.8}
-              rx={tileSize * 0.58}
-              fill={`url(#${idPrefix}-outer-frame)`}
-              stroke={theme.outerFrameStroke}
-              strokeWidth={1.6}
-            />
-            {/* Inner metallic gold trim */}
-            <rect
-              x={-squareHalf - tileSize * 0.14}
-              y={-squareHalf - tileSize * 0.14}
-              width={squareBoardSpan + tileSize * 0.28}
-              height={squareBoardSpan + tileSize * 0.28}
-              rx={tileSize * 0.36}
-              fill={theme.boardBedFill}
-              stroke={`url(#${idPrefix}-gold-rim)`}
-              strokeWidth={tileSize * 0.12}
-            />
-          </g>
-        ) : (
-          nGonHullPoints && (
-            <g>
-              <polygon
-                points={nGonHullPoints}
-                fill={`url(#${idPrefix}-gold-rim)`}
-                stroke={`url(#${idPrefix}-gold-rim)`}
-                strokeWidth={tileSize * 1.12}
-                strokeLinejoin="round"
-              />
-              <polygon
-                points={nGonHullPoints}
-                fill={`url(#${idPrefix}-outer-frame)`}
-                stroke={`url(#${idPrefix}-outer-frame)`}
-                strokeWidth={tileSize * 0.8}
-                strokeLinejoin="round"
-              />
-              <polygon
-                points={nGonHullPoints}
-                fill={theme.boardBedFill}
-                stroke={`url(#${idPrefix}-gold-rim)`}
-                strokeWidth={tileSize * 0.24}
-                strokeLinejoin="round"
-              />
-              <polygon
-                points={nGonHullPoints}
-                fill={theme.boardBedFill}
-                stroke={theme.boardBedStroke}
-                strokeWidth={1.5}
-                strokeLinejoin="round"
-              />
-            </g>
-          )
-        )}
-
-        {/* Arm solid backing rectangles so tile edges never show background hairlines */}
-        {Array.from({ length: geometry.armCount }, (_, k) => (
-          <polygon
-            key={`arm-back-${k}`}
-            points={pointsToSvgPoints(getArmBackingRect(k, geometry.armCount, geometry.apothem, tileSize))}
-            fill={theme.boardBedFill}
-            stroke={theme.boardBedStroke}
-            strokeWidth={1.2}
-            strokeLinejoin="round"
-          />
-        ))}
-
-        {/* Corner / Wedge Yards */}
-        {geometry.yards.map(renderYard)}
-
-        {/* Outer Track & Home Column Tiles */}
-        {geometry.outerTrackTiles.map(renderTile)}
-        {geometry.homeColumnTiles.map(renderTile)}
-
-        {/* Central Home Triangles & Crown */}
-        <HomeCenter
-          triangles={geometry.homeTriangles}
-          apothem={geometry.apothem}
-          tileSize={tileSize}
+        <BoardStaticSurface
+          geometry={geometry}
           theme={theme}
           armColors={armColors}
+          quickLockedArms={quickLockedArms}
+          nGonHullPoints={nGonHullPoints}
           colorblindMode={colorblindMode}
+          tileSize={tileSize}
           idPrefix={idPrefix}
         />
 

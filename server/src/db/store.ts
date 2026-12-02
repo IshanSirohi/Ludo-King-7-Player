@@ -2,7 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import mongoose, { Schema, type Model } from 'mongoose';
+
+const scryptAsync = promisify(crypto.scrypt) as (
+  password: string,
+  salt: string,
+  keylen: number,
+) => Promise<Buffer>;
 import {
   LEAVE_PENALTY_COINS,
   type BoardTheme,
@@ -66,19 +73,19 @@ export function computeLevel(xp: number): number {
   return Math.max(1, Math.floor(xp / 250) + 1);
 }
 
-export function hashPassword(password: string): string {
+export async function hashPassword(password: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  const derived = (await scryptAsync(password, salt, 64)).toString('hex');
   return `${salt}:${derived}`;
 }
 
-export function verifyPassword(password: string, storedHash: string): boolean {
+export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, hex] = parts;
   if (!salt || !hex) return false;
   const expected = Buffer.from(hex, 'hex');
-  const actual = crypto.scryptSync(password, salt, 64);
+  const actual = await scryptAsync(password, salt, 64);
   if (expected.length !== actual.length) return false;
   return crypto.timingSafeEqual(expected, actual);
 }
@@ -129,11 +136,13 @@ function makeDefaultUser(input: {
   email?: string;
   passwordHash?: string;
 }): StoredUser {
+  const avatar = input.avatar !== undefined ? validateAvatar(String(input.avatar)) : 'crown';
+  const country = input.country !== undefined ? validateCountry(String(input.country)) : 'IN';
   return {
     id: input.id,
     username: input.username,
-    avatar: input.avatar || 'crown',
-    country: input.country || 'IN',
+    avatar,
+    country,
     isGuest: input.isGuest,
     email: input.email,
     passwordHash: input.passwordHash,
@@ -208,6 +217,22 @@ function validateEmail(raw: string): string {
   return email;
 }
 
+function validateAvatar(raw: string): string {
+  const av = raw.trim();
+  if (av.length === 0 || av.length > 32) {
+    throw new StoreError('Invalid avatar value', 400);
+  }
+  return av;
+}
+
+function validateCountry(raw: string): string {
+  const c = raw.trim().toUpperCase();
+  if (c.length < 2 || c.length > 8) {
+    throw new StoreError('Invalid country code', 400);
+  }
+  return c;
+}
+
 function applyProfilePatch(
   user: StoredUser,
   patch: Partial<Pick<UserProfile, 'username' | 'avatar' | 'country' | 'equippedTheme' | 'equippedDice'>>,
@@ -216,18 +241,10 @@ function applyProfilePatch(
     user.username = validateUsername(String(patch.username));
   }
   if (patch.avatar !== undefined) {
-    const av = String(patch.avatar).trim();
-    if (av.length === 0 || av.length > 32) {
-      throw new StoreError('Invalid avatar value', 400);
-    }
-    user.avatar = av;
+    user.avatar = validateAvatar(String(patch.avatar));
   }
   if (patch.country !== undefined) {
-    const c = String(patch.country).trim().toUpperCase();
-    if (c.length < 2 || c.length > 8) {
-      throw new StoreError('Invalid country code', 400);
-    }
-    user.country = c;
+    user.country = validateCountry(String(patch.country));
   }
   if (patch.equippedTheme !== undefined) {
     if (!VALID_THEMES.includes(patch.equippedTheme)) {
@@ -445,7 +462,7 @@ class MemoryJsonStore implements DataStore {
       country: input.country,
       isGuest: false,
       email,
-      passwordHash: hashPassword(input.password),
+      passwordHash: await hashPassword(input.password),
     });
     this.users.set(user.id, user);
     this.persist();
@@ -455,7 +472,7 @@ class MemoryJsonStore implements DataStore {
   async loginUser(input: { email: string; password: string }): Promise<UserProfile> {
     const email = validateEmail(input.email);
     const user = Array.from(this.users.values()).find((u) => u.email === email);
-    if (!user || !user.passwordHash || !verifyPassword(input.password, user.passwordHash)) {
+    if (!user || !user.passwordHash || !(await verifyPassword(input.password, user.passwordHash))) {
       throw new StoreError('Invalid email or password', 401);
     }
     return sanitizeUser(user, true);
@@ -732,7 +749,7 @@ class MongoStore implements DataStore {
         country: input.country,
         isGuest: false,
         email,
-        passwordHash: hashPassword(input.password),
+        passwordHash: await hashPassword(input.password),
       }),
     );
     return sanitizeUser(doc.toObject(), true);
@@ -741,7 +758,7 @@ class MongoStore implements DataStore {
   async loginUser(input: { email: string; password: string }): Promise<UserProfile> {
     const email = validateEmail(input.email);
     const user = await this.UserModel.findOne({ email }).lean<StoredUser>();
-    if (!user || !user.passwordHash || !verifyPassword(input.password, user.passwordHash)) {
+    if (!user || !user.passwordHash || !(await verifyPassword(input.password, user.passwordHash))) {
       throw new StoreError('Invalid email or password', 401);
     }
     return sanitizeUser(user, true);
@@ -887,29 +904,35 @@ class MongoStore implements DataStore {
   }
 
   async deductLeavePenalty(userId: string): Promise<{ user: UserProfile; deducted: number }> {
-    const updated = await this.UserModel.findOneAndUpdate(
-      { id: userId, coins: { $gte: LEAVE_PENALTY_COINS } },
-      { $inc: { coins: -LEAVE_PENALTY_COINS } },
-      { new: true },
-    ).lean<StoredUser>();
-    if (updated) {
-      return { user: sanitizeUser(updated, true), deducted: LEAVE_PENALTY_COINS };
-    }
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const updated = await this.UserModel.findOneAndUpdate(
+        { id: userId, coins: { $gte: LEAVE_PENALTY_COINS } },
+        { $inc: { coins: -LEAVE_PENALTY_COINS } },
+        { new: true },
+      ).lean<StoredUser>();
+      if (updated) {
+        return { user: sanitizeUser(updated, true), deducted: LEAVE_PENALTY_COINS };
+      }
 
-    const existing = await this.UserModel.findOne({ id: userId }).lean<StoredUser>();
-    if (!existing) throw new StoreError('User not found', 404);
-    const deducted = Math.max(0, existing.coins);
-    if (deducted === 0) {
-      return { user: sanitizeUser(existing, true), deducted: 0 };
-    }
+      const existing = await this.UserModel.findOne({ id: userId }).lean<StoredUser>();
+      if (!existing) throw new StoreError('User not found', 404);
+      const deducted = Math.max(0, existing.coins);
+      if (deducted === 0) {
+        return { user: sanitizeUser(existing, true), deducted: 0 };
+      }
 
-    const zeroed = await this.UserModel.findOneAndUpdate(
-      { id: userId, coins: existing.coins },
-      { $set: { coins: 0 } },
-      { new: true },
-    ).lean<StoredUser>();
-    const finalDoc = zeroed ?? (await this.UserModel.findOne({ id: userId }).lean<StoredUser>()) ?? existing;
-    return { user: sanitizeUser(finalDoc, true), deducted: Math.max(0, existing.coins - finalDoc.coins) };
+      const zeroed = await this.UserModel.findOneAndUpdate(
+        { id: userId, coins: existing.coins },
+        { $set: { coins: 0 } },
+        { new: true },
+      ).lean<StoredUser>();
+      if (zeroed) {
+        return { user: sanitizeUser(zeroed, true), deducted };
+      }
+    }
+    const finalDoc = await this.UserModel.findOne({ id: userId }).lean<StoredUser>();
+    if (!finalDoc) throw new StoreError('User not found', 404);
+    return { user: sanitizeUser(finalDoc, true), deducted: 0 };
   }
 
   async recordMatch(record: MatchRecord, deltas: Map<string, MatchStatDelta>): Promise<void> {

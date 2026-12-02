@@ -214,10 +214,19 @@
 
 .ludo-halo-spin {
   animation: ludoHaloSpin 2.6s linear infinite;
+  will-change: transform;
 }
 
 .ludo-token-bob {
   animation: ludoTokenBob 0.95s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (max-width: 767px) {
+  .royal-sunburst {
+    display: none;
+    animation: none;
+  }
 }
 
 .ludo-capture-wave {

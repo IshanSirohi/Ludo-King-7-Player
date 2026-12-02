@@ -28,7 +28,7 @@ export interface PlayerPodProps {
   onSelectPlayer: (player: Player) => void;
 }
 
-export const PlayerPod: React.FC<PlayerPodProps> = ({
+export const PlayerPod: React.FC<PlayerPodProps> = React.memo(({
   player,
   gameState,
   isLocalPlayer,
@@ -215,7 +215,7 @@ export const PlayerPod: React.FC<PlayerPodProps> = ({
       style={podBorderStyle}
       className={
         isMobile
-          ? `relative w-full min-w-0 rounded-xl border-2 bg-[#071A46]/92 backdrop-blur-md px-1 py-1 text-white transition-all ${
+          ? `relative w-full min-w-0 rounded-xl border-2 bg-[#071A46]/95 px-1 py-1 text-white transition-colors ${
               isTurnActive ? 'ring-1 ring-amber-300/80' : 'opacity-90'
             } ${isFinished ? 'opacity-75' : ''}`
           : `relative w-full rounded-2xl border-2 bg-gradient-to-b from-[#0E3175]/95 to-[#061842]/95 backdrop-blur-md p-2.5 text-white shadow-[0_10px_28px_rgba(0,0,0,0.48)] transition-all ${
@@ -309,4 +309,4 @@ export const PlayerPod: React.FC<PlayerPodProps> = ({
       )}
     </div>
   );
-};
+});

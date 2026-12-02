@@ -374,7 +374,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       </div>
 
       {/* Top HUD Bar */}
-      <header className="relative z-30 shrink-0 flex items-center justify-between gap-1.5 px-2 sm:px-4 py-1.5 sm:py-2 bg-[#04102C]/65 backdrop-blur-md border-b border-amber-400/25">
+      <header className="relative z-30 shrink-0 flex items-center justify-between gap-1.5 px-2 sm:px-4 py-1.5 sm:py-2 bg-[#04102C]/92 md:bg-[#04102C]/65 md:backdrop-blur-md border-b border-amber-400/25">
         {/* Top-Left: Exit / Settings / Rules / Save */}
         <div className="flex items-center gap-1.5 min-w-0">
           <button
@@ -582,7 +582,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       </main>
 
       {/* Bottom HUD Footer: Turn Status Pill + QuickChatDrawer */}
-      <footer className="relative z-30 shrink-0 flex items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 bg-[#04102C]/65 backdrop-blur-md border-t border-amber-400/25">
+      <footer className="relative z-30 shrink-0 flex items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 bg-[#04102C]/92 md:bg-[#04102C]/65 md:backdrop-blur-md border-t border-amber-400/25">
         <div className="flex items-center gap-2 min-w-0">
           {roller && (
             <span

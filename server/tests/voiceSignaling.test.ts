@@ -132,6 +132,13 @@ describe('VoiceSignaling WebRTC relay', () => {
           candidate: { candidate: 'y'.repeat(MAX_ICE_CANDIDATE_LENGTH + 1) },
         }),
       ).toBe(false);
+      expect(
+        server.voice.relayIceCandidate(c1.id!, {
+          roomCode: code,
+          targetPeerId: c2.id!,
+          candidate: { candidate: 'candidate:1 1 UDP 1 127.0.0.1 9000 typ host', sdpMLineIndex: -1 },
+        }),
+      ).toBe(false);
 
       // Offer from c1 -> c2 ONLY (c3 must NOT receive it)
       let c3SawOffer = false;

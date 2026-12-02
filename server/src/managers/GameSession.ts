@@ -231,6 +231,10 @@ export class GameSession {
       this.tokenToPlayer.delete(token);
     }
 
+    if (!player.isBot) {
+      void this.store.deductLeavePenalty(playerId).catch(() => {});
+    }
+
     const res = eliminatePlayer(this.state, playerId, { disconnect: true }, Date.now());
     this.state = res.state;
 

@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { BoardTheme, PlayerIdentityPayload } from '@ludo/shared';
+import { LEAVE_PENALTY_COINS, type BoardTheme, type PlayerIdentityPayload } from '@ludo/shared';
 import { AuthModal } from './components/lobby/AuthModal';
 import { BottomNavModals } from './components/lobby/BottomNavModals';
 import { DailyBonusModal } from './components/lobby/DailyBonusModal';
@@ -218,16 +218,33 @@ export function App() {
   }, [game, playerIdentity, user.coins]);
 
   const handleLeaveMatch = useCallback(() => {
-    const wasPlaying = Boolean(game.gameState && game.gameState.status === 'playing');
+    const cur = game.gameState;
+    const isLocal = game.isLocalMode;
+    const mySeat = cur?.players.find((p) => p.id === game.myPlayerId);
+    const wasActive = Boolean(
+      cur &&
+        cur.status === 'playing' &&
+        (game.matchSource === 'passnplay' || !mySeat || mySeat.finishRank === null),
+    );
     game.resignOrLeaveMatch();
-    if (wasPlaying) {
+    if (!wasActive) return;
+
+    if (isLocal) {
       void profile.applyLeavePenalty().then((deducted) => {
         if (deducted > 0) {
           game.showBanner(`Left match early (-${deducted} coins)`);
         }
       });
+    } else {
+      const expectedDeduct = Math.min(Math.max(0, user.coins), LEAVE_PENALTY_COINS);
+      if (expectedDeduct > 0) {
+        game.showBanner(`Left match early (-${expectedDeduct} coins)`);
+      }
+      window.setTimeout(() => {
+        void profile.refreshProfile();
+      }, 350);
     }
-  }, [game, profile]);
+  }, [game, profile, user.coins]);
 
   const inMatch = Boolean(game.gameState);
   const inRoomLobby = !inMatch && Boolean(game.roomState && game.roomState.status === 'waiting');

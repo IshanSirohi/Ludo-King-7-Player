@@ -61,6 +61,7 @@ export function createApiRouter(deps: {
   const secret = resolveJwtSecret(deps.jwtSecret);
   const authLimiter = new SlidingWindowLimiter(20, 60_000);
   const rewardsLimiter = new SlidingWindowLimiter(15, 60_000);
+  const socialLimiter = new SlidingWindowLimiter(20, 60_000);
 
   const requireAuth = (req: Request, res: Response, next: NextFunction) => {
     const token = extractBearerToken(req.headers.authorization);
@@ -83,6 +84,12 @@ export function createApiRouter(deps: {
     rewardsLimiter,
     (req) => req.userId || req.ip || 'unknown',
     'Too many reward requests, please try again shortly',
+  );
+
+  const limitSocialByUser = createRateLimitMiddleware(
+    socialLimiter,
+    (req) => req.userId || req.ip || 'unknown',
+    'Too many friend requests, please wait a moment',
   );
 
   router.get('/health', (_req, res) => {
@@ -231,6 +238,7 @@ export function createApiRouter(deps: {
   router.post(
     '/matches/leave-penalty',
     requireAuth,
+    limitRewardsByUser,
     asyncHandler(async (req, res) => {
       const userId = resolveBodySelfUserId(req, isRecord(req.body) ? req.body : {});
       const result = await deps.store.deductLeavePenalty(userId);
@@ -262,6 +270,7 @@ export function createApiRouter(deps: {
   router.post(
     '/friends/add',
     requireAuth,
+    limitSocialByUser,
     asyncHandler(async (req, res) => {
       const body = isRecord(req.body) ? req.body : {};
       const userId = resolveBodySelfUserId(req, body);

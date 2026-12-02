@@ -529,4 +529,65 @@ describe('Store & REST API routes', () => {
     expect(lowBody.deducted).toBe(35);
     expect(lowBody.user.coins).toBe(0);
   });
+
+  it('rejects oversized avatar/country on signup/guest and rate limits leave-penalty and friends lookup', async () => {
+    const bigAvatarGuest = await fetch(`${baseUrl}/api/auth/guest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'BadAvatar', avatar: 'A'.repeat(200) }),
+    });
+    expect(bigAvatarGuest.status).toBe(400);
+
+    const bigCountryReg = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'badcountry@ludo.io',
+        password: 'password123',
+        username: 'BadCountry',
+        country: 'INDIA_TOO_LONG',
+      }),
+    });
+    expect(bigCountryReg.status).toBe(400);
+
+    const caller = (await (
+      await fetch(`${baseUrl}/api/auth/guest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'RateTester' }),
+      })
+    ).json()) as { user: { id: string }; token: string };
+
+    // Leave penalty endpoint limited to 15/min per user
+    for (let i = 0; i < 15; i++) {
+      const r = await fetch(`${baseUrl}/api/matches/leave-penalty`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${caller.token}` },
+        body: JSON.stringify({}),
+      });
+      expect(r.status).toBe(200);
+    }
+    const blockedPenalty = await fetch(`${baseUrl}/api/matches/leave-penalty`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${caller.token}` },
+      body: JSON.stringify({}),
+    });
+    expect(blockedPenalty.status).toBe(429);
+
+    // Friends lookup limited to 20/min per user
+    for (let i = 0; i < 20; i++) {
+      const f = await fetch(`${baseUrl}/api/friends/add`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${caller.token}` },
+        body: JSON.stringify({ friendId: `NoSuchPlayer${i}` }),
+      });
+      expect(f.status).toBe(404);
+    }
+    const blockedFriend = await fetch(`${baseUrl}/api/friends/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${caller.token}` },
+      body: JSON.stringify({ friendId: 'NoSuchPlayer20' }),
+    });
+    expect(blockedFriend.status).toBe(429);
+  });
 });
